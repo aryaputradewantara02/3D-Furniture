@@ -1,0 +1,5 @@
+# dipasang lewat engine/setup.sh, jangan masuk git
+.venv/
+.tools/
+__pycache__/
+exports/
