@@ -227,6 +227,535 @@ function poll(res, id) {
   json(res, 200, { status: 'done', ...j.result })
 }
 
+// ---------- AI 3D Generator (fal.ai / Meshy / Tripo3D) ----------
+const AI3D_DIR = path.join(EXPORTS, 'ai3d')
+fs.mkdirSync(AI3D_DIR, { recursive: true })
+const ai3dJobs = new Map()
+const AI3D_PROVIDERS = ['vision', 'demo', 'fal', 'meshy', 'tripo']
+const envKeyFor = (prov) => {
+  if (prov === 'vision') return AI.key
+  if (process.env.INCAD_3D_KEY && (!process.env.INCAD_3D_PROVIDER || process.env.INCAD_3D_PROVIDER === prov)) return process.env.INCAD_3D_KEY
+  if (prov === 'fal') return process.env.FAL_KEY || ''
+  if (prov === 'meshy') return process.env.MESHY_API_KEY || ''
+  if (prov === 'tripo') return process.env.TRIPO_API_KEY || ''
+  return ''
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function downloadGlb(url, jobId, headers = {}) {
+  const r = await fetch(url, { headers })
+  if (!r.ok) throw new Error(`Gagal mengunduh GLB (${r.status})`)
+  const buf = Buffer.from(await r.arrayBuffer())
+  if (buf.length < 16) throw new Error('File GLB kosong atau tidak valid.')
+  const out = path.join(AI3D_DIR, `${jobId}.glb`)
+  fs.writeFileSync(out, buf)
+  return `/generated-3d/${jobId}.glb`
+}
+
+async function runFal3d(job, { mode, image, prompt, key }) {
+  if (mode !== 'image' || !image) throw new Error('fal.ai TRELLIS membutuhkan foto referensi (mode Foto ke 3D).')
+  job.stage = 'Mengirim foto ke fal.ai (TRELLIS)...'
+  job.progress = 15
+  const submit = await fetch('https://queue.fal.run/fal-ai/trellis', {
+    method: 'POST',
+    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_url: image, ss_sampling_steps: 12, slat_sampling_steps: 12, mesh_simplify: 0.95, texture_size: 1024 }),
+  })
+  const subData = await submit.json().catch(() => null)
+  if (!submit.ok || !subData?.status_url) throw new Error(subData?.detail || subData?.message || `fal.ai menolak permintaan (${submit.status})`)
+  job.stage = 'AI sedang membentuk mesh 3D...'
+  job.progress = 30
+  for (let i = 0; i < 90; i++) {
+    await sleep(2500)
+    const st = await fetch(subData.status_url, { headers: { Authorization: `Key ${key}` } }).then((r) => r.json()).catch(() => null)
+    if (!st) continue
+    if (st.status === 'IN_QUEUE') { job.stage = 'Menunggu antrean fal.ai...'; job.progress = Math.min(45, 30 + i) }
+    else if (st.status === 'IN_PROGRESS') { job.stage = 'Memproses geometri & tekstur 3D...'; job.progress = Math.min(88, 45 + i * 2) }
+    else if (st.status === 'COMPLETED') {
+      job.stage = 'Mengunduh hasil .GLB...'
+      job.progress = 92
+      const resData = await fetch(subData.response_url, { headers: { Authorization: `Key ${key}` } }).then((r) => r.json())
+      const glbUrl = resData?.model_mesh?.url || resData?.glb?.url
+      if (!glbUrl) throw new Error('URL model GLB tidak ditemukan dari respons fal.ai.')
+      job.modelUrl = await downloadGlb(glbUrl, job.id)
+      job.progress = 100
+      job.status = 'done'
+      job.stage = 'Selesai'
+      return
+    } else if (st.status === 'FAILED') {
+      throw new Error(st.error || 'Proses fal.ai gagal.')
+    }
+  }
+  throw new Error('Waktu tunggu fal.ai habis (timeout).')
+}
+
+async function runMeshy3d(job, { mode, image, prompt, key }) {
+  const isImg = mode === 'image' && !!image
+  const endpoint = isImg ? 'https://api.meshy.ai/openapi/v1/image-to-3d' : 'https://api.meshy.ai/openapi/v2/text-to-3d'
+  const body = isImg
+    ? { image_url: image, enable_pbr: true, should_remesh: true, should_texture: true }
+    : { mode: 'preview', prompt: prompt || 'modern furniture', art_style: 'realistic', should_remesh: true }
+  job.stage = 'Mengirim permintaan ke Meshy...'
+  job.progress = 12
+  const submit = await fetch(endpoint, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const subData = await submit.json().catch(() => null)
+  const taskId = subData?.result
+  if (!submit.ok || !taskId) throw new Error(subData?.message || `Meshy menolak permintaan (${submit.status})`)
+  job.stage = 'Meshy sedang membuat model 3D...'
+  for (let i = 0; i < 100; i++) {
+    await sleep(3000)
+    const st = await fetch(`${endpoint}/${taskId}`, { headers: { Authorization: `Bearer ${key}` } }).then((r) => r.json()).catch(() => null)
+    if (!st) continue
+    if (typeof st.progress === 'number') job.progress = Math.max(15, Math.min(92, st.progress))
+    if (st.status === 'SUCCEEDED') {
+      const glbUrl = st.model_urls?.glb
+      if (!glbUrl) throw new Error('URL GLB tidak ditemukan dari Meshy.')
+      job.stage = 'Mengunduh hasil .GLB...'
+      job.progress = 95
+      job.modelUrl = await downloadGlb(glbUrl, job.id)
+      job.progress = 100
+      job.status = 'done'
+      job.stage = 'Selesai'
+      return
+    }
+    if (st.status === 'FAILED' || st.status === 'EXPIRED') throw new Error(st.task_error?.message || 'Proses Meshy gagal.')
+  }
+  throw new Error('Waktu tunggu Meshy habis (timeout).')
+}
+
+async function runTripo3d(job, { mode, image, prompt, key }) {
+  const isImg = mode === 'image' && !!image
+  let taskBody
+  if (isImg) {
+    job.stage = 'Mengunggah foto ke Tripo3D...'
+    job.progress = 12
+    const m = image.match(/^data:image\/(jpeg|png|webp);base64,(.+)$/)
+    if (!m) throw new Error('Format foto tidak valid untuk Tripo3D.')
+    const form = new FormData()
+    const blob = new Blob([Buffer.from(m[2], 'base64')], { type: `image/${m[1]}` })
+    form.append('file', blob, `ref.${m[1] === 'jpeg' ? 'jpg' : m[1]}`)
+    const up = await fetch('https://api.tripo3d.ai/v2/openapi/upload', {
+      method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form,
+    })
+    const upData = await up.json().catch(() => null)
+    const token = upData?.data?.image_token
+    if (!up.ok || !token) throw new Error(upData?.message || `Gagal unggah foto ke Tripo3D (${up.status})`)
+    taskBody = { type: 'image_to_model', file: { type: m[1] === 'jpeg' ? 'jpg' : m[1], file_token: token } }
+  } else {
+    taskBody = { type: 'text_to_model', prompt: prompt || 'modern furniture' }
+  }
+  job.stage = 'Memulai generasi 3D di Tripo3D...'
+  job.progress = 20
+  const submit = await fetch('https://api.tripo3d.ai/v2/openapi/task', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(taskBody),
+  })
+  const subData = await submit.json().catch(() => null)
+  const taskId = subData?.data?.task_id
+  if (!submit.ok || !taskId) throw new Error(subData?.message || `Tripo3D menolak permintaan (${submit.status})`)
+  for (let i = 0; i < 100; i++) {
+    await sleep(3000)
+    const st = await fetch(`https://api.tripo3d.ai/v2/openapi/task/${taskId}`, { headers: { Authorization: `Bearer ${key}` } }).then((r) => r.json()).catch(() => null)
+    const d = st?.data
+    if (!d) continue
+    if (typeof d.progress === 'number') job.progress = Math.max(20, Math.min(92, d.progress))
+    job.stage = d.status === 'running' ? 'Tripo3D sedang merender mesh & tekstur...' : 'Menunggu antrean Tripo3D...'
+    if (d.status === 'success') {
+      const glbUrl = d.output?.pbr_model || d.output?.model || d.result?.pbr_model?.url || d.result?.model?.url
+      if (!glbUrl) throw new Error('URL GLB tidak ditemukan dari Tripo3D.')
+      job.stage = 'Mengunduh hasil .GLB...'
+      job.progress = 95
+      job.modelUrl = await downloadGlb(glbUrl, job.id)
+      job.progress = 100
+      job.status = 'done'
+      job.stage = 'Selesai'
+      return
+    }
+    if (d.status === 'failed' || d.status === 'cancelled' || d.status === 'unknown') throw new Error('Proses Tripo3D gagal.')
+  }
+  throw new Error('Waktu tunggu Tripo3D habis (timeout).')
+}
+
+const VISION_3D_SYSTEM = `Kamu adalah Principal 3D CAD Furniture Engineer di InCAD. Tugasmu mengubah foto referensi atau prompt teks user menjadi model 3D JSON yang SANGAT AKURAT, presisi secara geometri, dan mematuhi SETIAP detail permintaan user.
+
+BALAS HANYA SATU OBJEK JSON VALID (tanpa markdown fence, tanpa teks di luar JSON).
+WAJIB tulis field "plan" DI PALING ATAS sebelum "parts" untuk menghitung matematika posisi & jumlah bagian!
+
+SKEMA:
+{
+  "plan": "1) Dimensi total: W=3.0m (X), D=1.2m (Z), H=0.76m (Y). 2) Tumpukan Y: kaki 0..0.72 (center 0.36), apron 0.66..0.72 (center 0.69), daun meja 0.72..0.76 (center 0.74). 3) Jumlah & jarak: 8 kaki = 4 pasang di X=[-1.2, -0.4, +0.4, +1.2], Z=[-0.48, +0.48]. 4) Detail khusus user: ...",
+  "reply": "Ringkasan singkat 1 kalimat bahasa Indonesia santai tentang desain yang dibuat atau direvisi",
+  "name": "Nama singkat furnitur (maks 40 huruf)",
+  "widthMm": 3000,
+  "parts": [
+    {
+      "label": "Nama bagian unik & jelas",
+      "shape": "cushion | rounded_box | box | cylinder | sphere | cone",
+      "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
+      "pos": [x_meter, y_meter, z_meter],
+      "rot": [rx_radian, ry_radian, rz_radian],
+      "radius": 0.02,
+      "color": "#rrggbb",
+      "material": "fabric | leather | wood | metal | glass | marble | plastic",
+      "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }
+    }
+  ]
+}
+(Properti "action" OPSIONAL — isi hanya untuk bagian bergerak.)
+
+ATURAN PRESISI GEOMETRI (WAJIB DIPATUHI):
+1. ORIENTASI STANDAR:
+   - Sumbu X = Panjang (kiri -X ke kanan +X). Sisi terpanjang furnitur SELALU sejajar sumbu X.
+   - Sumbu Y = Tinggi (lantai = 0, ke atas = +Y).
+   - Sumbu Z = Lebar/Dalam (belakang -Z ke depan +Z; bagian depan/wajah furnitur menghadap +Z).
+   - Pusat furnitur di X = 0, Z = 0.
+2. RUMUS POSISI TENGAH (ANTI MELAYANG & ANTI TEMBUS):
+   - "pos" adalah TITIK TENGAH objek.
+   - Jika bagian menapak lantai dan tingginya H → pos.y = H / 2.
+   - Jika bagian B diletakkan tepat di atas bagian A (yang puncak atasnya topA = A.pos.y + A.size.y / 2) → B.pos.y = topA + B.size.y / 2.
+   - Verifikasi semua hitungan ini di dalam "plan" sebelum mengisi "parts"!
+3. KEPATUHAN 100% PADA PROMPT USER & FOTO:
+   - Hitung PERSIS jumlah yang diminta user: "8 kaki" = wajib 8 mesh kaki terpisah; "3 charging station" = 3 set terpisah; "4 laci" = 4 laci terpisah.
+   - Jika user menyebut ukuran (cm/m/mm), konversi dan pakai PERSIS ukuran itu.
+   - Jika user menyebut bahan/warna (mis. kayu walnut gelap #5c3a21, besi hitam doff #1e1e22, kain merah marun #7b2029, marmer putih #eceae4), ikuti persis.
+   - Jika ada foto referensi: amati tipe furnitur, proporsi, lekukan/bantal, jumlah dudukan, bentuk kaki, dan warna asli foto.
+4. DETAIL STRUKTUR & AKSI INTERAKTIF:
+   - Gunakan 10–45 bagian terpisah dan rapi (jangan gabungkan bagian yang seharusnya terpisah).
+   - Sofa/kursi empuk: pisahkan alas/rangka, kaki, tiap bantal dudukan (shape "cushion", radius 0.06–0.09), tiap bantal sandaran (rot.x sekitar -0.15), lengan, dan bantal dekorasi.
+   - Charging station / stop kontak meja yang bisa dibuka: untuk SETIAP unit, buat 2 bagian terpisah:
+     (a) "Soket Charging N" (kotak/bingkai gelap #18181b sedikit masuk/rata permukaan meja + detail port abu-abu), dan
+     (b) "Tutup Charging N" (panel tipis 8mm tepat di atasnya, warna #27272a, material "metal", dengan "action": { "type": "flip_open", "amount": 85 } agar saat diklik terbuka terlihat soket di bawahnya!).
+   - Laci yang bisa ditarik: buat "Laci N" dengan "action": { "type": "slide_out", "amount": 0.28 }.
+   - Pintu lemari: buat "Pintu Kiri/Kanan" dengan "action": { "type": "hinge_left" / "hinge_right", "amount": 95 }.`
+
+async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory }) {
+  if (!AI.key) throw new Error('Gateway AI belum dikonfigurasi di server.')
+  const isRefine = !image && !!currentSpec && Array.isArray(currentSpec.parts) && currentSpec.parts.length > 0
+  job.stage = image ? 'AI Vision sedang mengamati foto referensi...' : isRefine ? 'AI sedang merevisi desain 3D saat ini...' : 'AI sedang merancang struktur 3D...'
+  job.progress = 20
+
+  const historyText = Array.isArray(chatHistory) && chatHistory.length
+    ? `\nRIWAYAT CHAT TERAKHIR:\n${chatHistory.slice(-6).map((m) => `- ${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 200)}`).join('\n')}`
+    : ''
+
+  let userContent
+  if (image) {
+    userContent = [
+      { type: 'text', text: (prompt ? `Buat model 3D yang persis mengikuti foto ini. Instruksi tambahan: ${prompt}` : 'Amati foto furnitur ini dengan teliti lalu buat spesifikasi 3D JSON yang paling akurat mengikuti bentuk, proporsi, jumlah bagian, material, dan warna aslinya.') + historyText },
+      { type: 'image_url', image_url: { url: image } },
+    ]
+  } else if (isRefine) {
+    userContent = `MODEL 3D SAAT INI (JSON):\n${JSON.stringify(currentSpec)}${historyText}\n\nINSTRUKSI USER TERBARU:\n${prompt}\n\nATURAN REVISI:\n- Jika instruksi user adalah revisi/perbaikan pada model saat ini (mis. "sekatannya dibuat simetris", "ubah warna", "tambah laci", "tinggikan kaki"), MODIFIKASI model saat ini dengan mempertahankan struktur lain yang sudah benar.\n- Jika instruksi user meminta membuat furnitur yang SAMA SEKALI BARU (mis. "buatkan meja makan baru"), buat desain baru dari nol.`
+  } else {
+    userContent = `Buat spesifikasi 3D JSON yang detail dan proporsional untuk furnitur berikut: ${prompt}${historyText}`
+  }
+
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), 210_000)
+  try {
+    job.progress = 42
+    job.stage = isRefine ? `Memperbarui geometri 3D (${AI.model})...` : `Menyusun geometri 3D (${AI.model})...`
+    const r = await fetch(AI.url, {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + AI.key },
+      body: JSON.stringify({
+        model: AI.model,
+        temperature: 0.2,
+        messages: [
+          { role: 'system', content: VISION_3D_SYSTEM },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    })
+    const d = await r.json().catch(() => null)
+    const text = d?.choices?.[0]?.message?.content || ''
+    if (!r.ok || !text) {
+      throw new Error(d?.error?.message || `Gateway AI gagal merespons (${r.status})`)
+    }
+    job.progress = 85
+    job.stage = 'Memvalidasi struktur 3D...'
+    const parsed = extractJsonObject(text)
+    if (!parsed) throw new Error('AI tidak mengembalikan format JSON 3D yang valid.')
+    if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) throw new Error('Spesifikasi 3D tidak memiliki bagian.')
+    const okShapes = new Set(['cushion', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone'])
+    const okMats = new Set(['fabric', 'leather', 'wood', 'metal', 'glass', 'marble', 'plastic'])
+    const okActions = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
+    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
+    const cleanAction = (a) => (a && okActions.has(a.type) ? { type: a.type, amount: clamp(a.amount, 0.02, 160, a.type === 'pop_up' ? 0.1 : a.type === 'slide_out' ? 0.28 : 80) } : undefined)
+    const parts = parsed.parts.slice(0, 60).map((p, i) => ({
+      label: String(p?.label || `Bagian ${i + 1}`).slice(0, 50),
+      shape: okShapes.has(p?.shape) ? p.shape : 'rounded_box',
+      size: [
+        clamp(p?.size?.[0], 0.01, 6, 0.5),
+        clamp(p?.size?.[1], 0.01, 4, 0.5),
+        clamp(p?.size?.[2], 0.01, 6, 0.5),
+      ],
+      pos: [
+        clamp(p?.pos?.[0], -5, 5, 0),
+        clamp(p?.pos?.[1], -1, 5, 0.25),
+        clamp(p?.pos?.[2], -5, 5, 0),
+      ],
+      rot: [
+        clamp(p?.rot?.[0], -3.15, 3.15, 0),
+        clamp(p?.rot?.[1], -3.15, 3.15, 0),
+        clamp(p?.rot?.[2], -3.15, 3.15, 0),
+      ],
+      radius: clamp(p?.radius, 0.005, 0.25, p?.shape === 'cushion' ? 0.07 : 0.025),
+      color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#8c857b',
+      material: okMats.has(p?.material) ? p.material : 'wood',
+      ...(cleanAction(p?.action) ? { action: cleanAction(p.action) } : {}),
+    }))
+    job.spec = {
+      name: String(parsed.name || 'Model 3D AI').slice(0, 50),
+      widthMm: Math.round(clamp(parsed.widthMm, 300, 6000, 1600)),
+      parts,
+    }
+    job.reply = String(parsed.reply || (isRefine ? `Desain "${job.spec.name}" sudah diperbarui (${parts.length} komponen).` : `Desain "${job.spec.name}" selesai dibuat (${parts.length} komponen).`)).slice(0, 300)
+    job.progress = 100
+    job.status = 'done'
+    job.stage = 'Selesai'
+    console.log(`[ai3d] vision ${isRefine ? 'refine' : 'new'} ok parts=${parts.length} name="${job.spec.name}"`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function ai3dStart(req, res) {
+  let body
+  try { body = JSON.parse(await readBody(req, 6_000_000)) } catch { return json(res, 400, { error: 'Permintaan tidak valid.' }) }
+  const provider = AI3D_PROVIDERS.includes(body?.provider) ? body.provider : 'demo'
+  const image = typeof body?.image === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(body.image) ? body.image : ''
+  const mode = image ? 'image' : (body?.mode === 'image' ? 'image' : 'text')
+  const prompt = String(body?.prompt || '').trim().slice(0, 1000)
+  const currentSpec = body?.currentSpec && Array.isArray(body.currentSpec.parts) ? body.currentSpec : null
+  const chatHistory = Array.isArray(body?.chatHistory) ? body.chatHistory.slice(-8) : []
+  if (provider === 'demo') return json(res, 400, { error: 'Mode demo dijalankan langsung di browser.' })
+  const key = String(body?.apiKey || '').trim() || envKeyFor(provider)
+  if (!key) return json(res, 400, { error: `API key untuk ${provider} belum diisi. Masukkan di Pengaturan API atau environment server.` })
+  if (!image && !prompt) return json(res, 400, { error: 'Tulis deskripsi furnitur atau lampirkan foto referensi terlebih dahulu.' })
+  if (provider === 'fal' && !image) return json(res, 400, { error: 'fal.ai TRELLIS membutuhkan foto referensi.' })
+
+  const id = crypto.randomUUID()
+  const job = { id, provider, status: 'running', progress: 5, stage: 'Menyiapkan permintaan...', modelUrl: null, spec: null, reply: null, error: null, created: Date.now() }
+  ai3dJobs.set(id, job)
+  json(res, 202, { job: id })
+  const runner = provider === 'vision' ? runVision3d : provider === 'fal' ? runFal3d : provider === 'meshy' ? runMeshy3d : runTripo3d
+  runner(job, { mode, image, prompt, key, currentSpec, chatHistory }).catch((e) => {
+    job.status = 'error'
+    job.error = String(e?.message || e).slice(0, 300)
+    console.error(`[ai3d] ${provider} error:`, job.error)
+  })
+}
+
+function ai3dPoll(res, id) {
+  const j = ai3dJobs.get(id)
+  if (!j) return json(res, 404, { error: 'Tugas 3D tidak ditemukan atau sudah kedaluwarsa.' })
+  json(res, 200, { status: j.status, progress: j.progress, stage: j.stage, modelUrl: j.modelUrl, spec: j.spec, reply: j.reply, error: j.error })
+}
+
+function ai3dFile(res, id) {
+  const file = path.join(AI3D_DIR, `${id}.glb`)
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return json(res, 404, { error: 'File GLB tidak ditemukan.' })
+  const body = fs.readFileSync(file)
+  res.writeHead(200, {
+    'content-type': 'model/gltf-binary', 'content-length': body.length,
+    'cache-control': 'private, max-age=3600',
+    'content-disposition': `inline; filename="incad-${id.slice(0, 8)}.glb"`,
+  })
+  res.end(body)
+}
+
+function extractJsonObject(raw) {
+  const text = String(raw || '').replace(/```(?:json)?/gi, '').trim()
+  const start = text.indexOf('{')
+  if (start < 0) return null
+  let depth = 0, inStr = false, esc = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') inStr = true
+    else if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        try { return JSON.parse(text.slice(start, i + 1)) } catch { return null }
+      }
+    }
+  }
+  return null
+}
+
+const EDIT_PART_SYSTEM = `Kamu adalah Senior 3D CAD Furniture Engineer di InCAD. User telah memilih SATU ATAU BEBERAPA komponen tertentu ("selectedIndices") dengan klik 2x dan memberi instruksi perubahan. Kamu juga diberi "selectedItems" (berisi detail part & "bounds" koordinat batas persis minX/maxX/minY/maxY/minZ/maxZ tiap komponen terpilih dalam meter).
+
+BALAS HANYA SATU OBJEK JSON VALID (tanpa markdown fence, tanpa teks di luar JSON).
+WAJIB tulis "plan" di atas sebelum "updates"/"addParts" untuk menghitung koordinat persis dari bounds!
+
+SKEMA:
+{
+  "plan": "Ringkas 1-2 kalimat perhitungan posisi/sudut.",
+  "reply": "Penjelasan singkat 1 kalimat bahasa Indonesia santai tentang perubahan yang dilakukan",
+  "updates": [
+    {
+      "index": 0,
+      "part": {
+        "label": "Nama bagian",
+        "shape": "cushion | rounded_box | box | cylinder | sphere | cone",
+        "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
+        "pos": [x_meter, y_meter, z_meter],
+        "rot": [rx_radian, ry_radian, rz_radian],
+        "radius": 0.02,
+        "color": "#rrggbb",
+        "material": "fabric | leather | wood | metal | glass | marble | plastic",
+        "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }
+      }
+    }
+  ],
+  "addParts": [],
+  "deleteIndices": []
+}
+
+ATURAN PRESISI (WAJIB DIPATUHI):
+1. FOKUS KOMPONEN TERPILIH: HANYA ubah/hapus komponen yang ada di dalam "selectedIndices" (jika ada lebih dari 1 index terpilih, terapkan perubahan ke SEMUA index di "selectedIndices"), KECUALI user eksplisit menyebut "semua kaki", "semua lubang", dsb.
+2. HAPUS / HILANGKAN: Jika user minta menghilangkan/menghapus komponen terpilih → masukkan semua "selectedIndices" ke "deleteIndices", kosongkan "updates".
+3. TAMBAH KOMPONEN BARU (mis. "buat 3 lubang kabel/charging", "tambah handle", "tambah laci", "tambah bantal"):
+   - JANGAN ubah komponen induk di "updates" (kosongkan "updates") dan JANGAN satukan komponen baru.
+   - Gunakan "bounds" komponen terpilih agar posisi menempel PERSIS di permukaan.
+   - Buat SETIAP objek baru sebagai entri TERPISAH bernomor di "addParts" (mis. "Charging Station 1", "Charging Station 2", "Charging Station 3").
+   - Jika berupa charging station/kotak kabel yang bisa dibuka: buat "Tutup Charging N" dengan "action": { "type": "flip_open", "amount": 85 } agar saat diklik terbuka!
+4. AKSI INTERAKTIF: Jika user meminta komponen yang sudah ada bisa dibuka/ditekan/ditarik/pop-up → ubah di "updates" dan pasang properti "action" ("flip_open", "pop_up", "slide_out", "hinge_left", atau "hinge_right").
+5. UBAH UKURAN/POSISI/WARNA/BAHAN: Konversi mm/cm ke meter (100 mm = 0.1 m, 10 cm = 0.1 m). Pertahankan properti lain yang tidak diminta diubah.
+6. Minimal salah satu dari "updates", "addParts", atau "deleteIndices" wajib terisi.`
+
+async function ai3dEditPart(req, res) {
+  if (!AI.key) return json(res, 503, { error: 'Gateway AI belum dikonfigurasi di server.' })
+  let body
+  try { body = JSON.parse(await readBody(req, 1_000_000)) } catch { return json(res, 400, { error: 'Permintaan tidak valid.' }) }
+  const spec = body?.spec
+  const rawIndices = Array.isArray(body?.partIndices) ? body.partIndices : (body?.partIndex != null ? [body.partIndex] : [])
+  const selectedIndices = [...new Set(rawIndices.map(Number).filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < (spec?.parts?.length || 0)))]
+  const instruction = String(body?.instruction || '').trim().slice(0, 1000)
+  if (!spec || !Array.isArray(spec.parts) || selectedIndices.length === 0 || !instruction) {
+    return json(res, 400, { error: 'Data komponen atau instruksi tidak valid.' })
+  }
+  const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000
+  const selectedItems = selectedIndices.map((idx) => {
+    const sel = spec.parts[idx]
+    return {
+      index: idx,
+      part: sel,
+      bounds: {
+        minX: r3(sel.pos[0] - sel.size[0] / 2), maxX: r3(sel.pos[0] + sel.size[0] / 2),
+        minY: r3(sel.pos[1] - sel.size[1] / 2), maxY: r3(sel.pos[1] + sel.size[1] / 2),
+        minZ: r3(sel.pos[2] - sel.size[2] / 2), maxZ: r3(sel.pos[2] + sel.size[2] / 2),
+      },
+    }
+  })
+  const recentHistory = Array.isArray(body?.history) ? body.history.slice(0, 6) : []
+  const editModel = process.env.INCAD_AI_EDIT_MODEL || (AI.model === 'opus' ? 'claude-sonnet-5' : AI.model)
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), 90_000)
+  try {
+    const r = await fetch(AI.url, {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + AI.key },
+      body: JSON.stringify({
+        model: editModel,
+        temperature: 0.15,
+        messages: [
+          { role: 'system', content: EDIT_PART_SYSTEM },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              modelName: spec.name,
+              selectedIndices,
+              selectedItems,
+              recentEdits: recentHistory,
+              allPartsSummary: spec.parts.map((p, idx) => ({ index: idx, label: p.label, shape: p.shape, size: p.size, pos: p.pos, color: p.color, material: p.material, action: p.action })),
+              instruction,
+            }),
+          },
+        ],
+      }),
+    })
+    const d = await r.json().catch(() => null)
+    const text = d?.choices?.[0]?.message?.content || ''
+    if (!r.ok || !text) return json(res, 502, { error: d?.error?.message || `Gateway AI gagal merespons (${r.status})` })
+    const parsed = extractJsonObject(text)
+    if (!parsed) return json(res, 502, { error: 'Format balasan AI tidak valid. Coba kirim ulang.' })
+    const okShapes = new Set(['cushion', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone'])
+    const okMats = new Set(['fabric', 'leather', 'wood', 'metal', 'glass', 'marble', 'plastic'])
+    const okActions = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
+    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
+    const cleanAction = (a, fb) => {
+      if (a === null) return undefined
+      const src = a && okActions.has(a.type) ? a : fb
+      return src && okActions.has(src.type) ? { type: src.type, amount: clamp(src.amount, 0.02, 160, src.type === 'pop_up' ? 0.1 : src.type === 'slide_out' ? 0.28 : 80) } : undefined
+    }
+    const cleanPart = (p, orig) => {
+      const action = cleanAction(p?.action, orig?.action)
+      return {
+        label: String(p?.label || orig?.label || 'Bagian baru').slice(0, 50),
+        shape: okShapes.has(p?.shape) ? p.shape : (orig?.shape || 'rounded_box'),
+        size: [
+          clamp(p?.size?.[0], 0.004, 6, orig?.size?.[0] ?? 0.1),
+          clamp(p?.size?.[1], 0.002, 4, orig?.size?.[1] ?? 0.02),
+          clamp(p?.size?.[2], 0.004, 6, orig?.size?.[2] ?? 0.1),
+        ],
+        pos: [
+          clamp(p?.pos?.[0], -5, 5, orig?.pos?.[0] ?? 0),
+          clamp(p?.pos?.[1], -1, 5, orig?.pos?.[1] ?? 0.5),
+          clamp(p?.pos?.[2], -5, 5, orig?.pos?.[2] ?? 0),
+        ],
+        rot: [
+          clamp(p?.rot?.[0], -3.15, 3.15, orig?.rot?.[0] ?? 0),
+          clamp(p?.rot?.[1], -3.15, 3.15, orig?.rot?.[1] ?? 0),
+          clamp(p?.rot?.[2], -3.15, 3.15, orig?.rot?.[2] ?? 0),
+        ],
+        radius: clamp(p?.radius, 0.002, 0.25, orig?.radius ?? 0.015),
+        color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : (orig?.color || '#333333'),
+        material: okMats.has(p?.material) ? p.material : (orig?.material || 'metal'),
+        ...(action ? { action } : {}),
+      }
+    }
+
+    const updates = []
+    for (const u of Array.isArray(parsed.updates) ? parsed.updates : []) {
+      const idx = Number(u?.index)
+      if (!Number.isInteger(idx) || idx < 0 || idx >= spec.parts.length || !u?.part) continue
+      updates.push({ index: idx, part: cleanPart(u.part, spec.parts[idx]) })
+    }
+    const addParts = (Array.isArray(parsed.addParts) ? parsed.addParts : []).slice(0, 20).map((p) => cleanPart(p, null))
+    const deleteIndices = (Array.isArray(parsed.deleteIndices) ? parsed.deleteIndices : [])
+      .map(Number)
+      .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < spec.parts.length)
+
+    if (!updates.length && !addParts.length && !deleteIndices.length) {
+      return json(res, 422, { error: 'AI tidak menghasilkan perubahan pada komponen.' })
+    }
+    json(res, 200, { reply: String(parsed.reply || 'Komponen berhasil diperbarui.'), updates, addParts, deleteIndices })
+  } catch (err) {
+    console.error('[ai3d] edit-part error:', String(err).slice(0, 200))
+    const msg = err?.name === 'AbortError'
+      ? 'Model AI terlalu lama menjawab (timeout). Coba kirim ulang atau pilih lebih sedikit komponen.'
+      : 'Gagal memproses perubahan komponen (' + String(err?.message || err).slice(0, 120) + ').'
+    json(res, 500, { error: msg })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 http.createServer((req, res) => {
   let p
   try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname) } catch { res.writeHead(400).end(); return }
@@ -235,6 +764,19 @@ http.createServer((req, res) => {
     chat(req, res)
     return
   }
+  if (p === '/api/3d/config' && req.method === 'GET') {
+    return json(res, 200, {
+      defaultProvider: process.env.INCAD_3D_PROVIDER || (envKeyFor('fal') ? 'fal' : envKeyFor('meshy') ? 'meshy' : envKeyFor('tripo') ? 'tripo' : AI.key ? 'vision' : 'demo'),
+      configured: { vision: !!AI.key, fal: !!envKeyFor('fal'), meshy: !!envKeyFor('meshy'), tripo: !!envKeyFor('tripo') },
+      visionModel: AI.model || '',
+    })
+  }
+  if (p === '/api/3d/generate' && req.method === 'POST') { ai3dStart(req, res); return }
+  if (p === '/api/3d/edit-part' && req.method === 'POST') { ai3dEditPart(req, res); return }
+  const a3m = p.match(/^\/api\/3d\/job\/([0-9a-f-]{36})$/)
+  if (a3m && req.method === 'GET') return ai3dPoll(res, a3m[1])
+  const a3f = p.match(/^\/generated-3d\/([0-9a-f-]{36})\.glb$/)
+  if (a3f && req.method === 'GET') return ai3dFile(res, a3f[1])
   if (p === '/api/export' && req.method === 'POST') { exportStart(req, res); return }
   const em = p.match(/^\/api\/export\/([0-9a-f]{24})$/)
   if (em && req.method === 'GET') return exportPoll(res, em[1])
