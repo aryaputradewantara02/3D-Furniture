@@ -381,6 +381,103 @@ async function runTripo3d(job, { mode, image, prompt, key }) {
   throw new Error('Waktu tunggu Tripo3D habis (timeout).')
 }
 
+// Tekstur di viewer bergantung pada bahan ini, jadi jawaban AI seperti "steel" atau "HPL" dipetakan, bukan dianggap kayu.
+const MATERIAL_WORDS = [
+  ['metal', /metal|steel|iron|brass|chrome|alumin|copper|bronze|gold|besi|baja|logam|kuningan|tembaga|stainless|krom|emas/],
+  ['leather', /leather|kulit|oscar|suede/],
+  ['glass', /glass|kaca|mirror|cermin/],
+  ['marble', /marble|marmer|stone|batu|granit|terrazzo|teraso|ceramic|keramik|concrete|beton|quartz/],
+  ['plastic', /plastic|plastik|acrylic|akrilik|resin|rubber|karet/],
+  ['fabric', /fabric|kain|velvet|beludru|linen|cotton|katun|wool|boucl|canvas|kanvas|foam|busa/],
+  ['wood', /wood|kayu|oak|walnut|teak|jati|pine|plywood|mdf|hpl|veneer|rattan|rotan|bamboo|bambu/],
+]
+function cleanMaterial(value, fallback) {
+  const text = String(value || '').toLowerCase()
+  return MATERIAL_WORDS.find(([, words]) => words.test(text))?.[0] || fallback
+}
+
+const MATERIAL_RULES = `PILIHAN BAHAN & WARNA (menentukan tekstur yang tampil):
+   - "material" HANYA boleh salah satu dari 7 nilai di skema. Kayu solid/veneer/HPL/MDF/rotan → "wood". Besi hollow/powder coating/stainless/kuningan/tembaga → "metal". Kulit asli/sintetis → "leather". Marmer/granit/teraso/keramik/beton → "marble". Akrilik/plastik/karet → "plastic". Semua jenis kain → "fabric".
+   - Tentukan bahan per bagian dari kilau, serat, dan jahitannya. Kaki tipis hitam biasanya besi, bukan kayu.
+   - "color" adalah warna dasar bahan di area yang terang merata, BUKAN warna bayangan, pantulan, atau cahaya lampu kuning di foto.
+   - Warna logam menentukan jenisnya: stainless/krom #c8c8cc, kuningan/emas #d4af37, tembaga #b87333, besi cat hitam #1e1e22, besi cat putih #f4f4f4.`
+
+const SHAPES = ['cushion', 'curved_arm', 'tufted_back', 'splayed_leg', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone']
+const PART_SCHEMA = `"label": "Nama bagian unik & jelas",
+      "shape": "${SHAPES.join(' | ')}",
+      "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
+      "pos": [x_meter, y_meter, z_meter],
+      "rot": [rx_radian, ry_radian, rz_radian],
+      "radius": 0.02,
+      "tufts": [7, 2],
+      "color": "#rrggbb",
+      "material": "fabric | leather | wood | metal | glass | marble | plastic",
+      "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }`
+
+const SHAPE_RULES = `PILIHAN BENTUK KHUSUS (pakai ini, jangan ditiru dengan kotak/silinder yang diputar atau bola):
+   - "cushion" = bantal busa yang menggembung di tengah. Untuk dudukan, sandaran polos, kasur, dan bantal dekorasi. Sumbu tertipis otomatis jadi tebalnya. radius 0.06–0.09. Bukan untuk rangka atau lengan.
+   - "curved_arm" = lengan sofa/kursi yang mekar ke luar: ramping di bawah, membulat di atas. size[0] = lebar TOTAL termasuk kemekarannya (biasanya 0.16–0.30). rot WAJIB [0,0,0] karena lengkungannya sudah ada di bentuknya. Arah mekar otomatis: pos.x negatif = ke kiri, positif = ke kanan. Alas lengan dibuat rata dengan alas rangka (pos.y - size[1]/2 = bawah rangka) dan sisi dalamnya menempel rangka. Lengan yang kotak dan tegak tetap "rounded_box".
+   - "tufted_back" = sandaran/headboard berkancing; kain tertarik masuk di tiap kancing. Kancing SUDAH termasuk, jadi JANGAN buat bola kancing terpisah. "tufts": [jumlah kancing di baris paling atas, jumlah baris]; baris di bawahnya otomatis selang-seling dan berisi satu kancing lebih sedikit (foto dengan 7 lalu 6 kancing = [7, 2]). Kancing menghadap +Z. radius = bulatnya sudut sandaran (0.03–0.2).
+   - "splayed_leg" = kaki meruncing yang miring keluar (gaya retro/Skandinavia). Ujungnya otomatis rata di rangka dan di lantai. size = ukuran TOTAL termasuk kemiringannya: size[0] = jarak dari sisi dalam pangkal atas ke sisi luar ujung bawah; begitu juga size[2]. radius = SETENGAH tebal pangkal atas (biasanya 0.02–0.035). rot WAJIB [0,0,0]. Arah miring otomatis menjauhi pusat (dari tanda pos.x dan pos.z); kaki di pos.x = 0 tidak miring ke samping, isi size[0] = 2 × radius. Kemiringan 18° pada kaki setinggi 0.2 m = geser sekitar 0.065 m. Kaki yang tegak lurus tetap "cylinder" atau "box".
+   - Baca kaki dari foto dengan teliti: jumlah, miring atau tegak, tebal, warna, dan letaknya. Kaki depan biasanya di ujung, tepat di bawah lengan. Kalau ujung bawah sebuah kaki terlihat lebih tinggi di foto daripada kaki depan, berarti letaknya lebih ke belakang (pos.z lebih kecil), termasuk kaki tengah.
+   - "tufts" hanya diisi untuk "tufted_back".
+   - Contoh sofa retro 3 dudukan 1.9 m: Rangka rounded_box size [1.5,0.17,0.75] pos [0,0.285,0] radius 0.03 (sedikit lebih sempit dari alas lengan supaya tidak menonjol); Sandaran tufted_back size [1.62,0.66,0.17] pos [0,0.6,-0.3] rot [-0.15,0,0] radius 0.1 tufts [7,2]; Lengan curved_arm size [0.27,0.46,0.76] pos [-0.815,0.43,0] dan [0.815,0.43,0]; Dudukan cushion size [0.5,0.19,0.64] pos x -0.505 / 0 / 0.505, y 0.45, z 0.07; Kaki depan splayed_leg size [0.105,0.2,0.095] pos [-0.762,0.1,0.3] dan [0.762,0.1,0.3], kaki belakang sama dengan z -0.3, kaki tengah splayed_leg size [0.056,0.2,0.056] pos [0,0.1,0], semua radius 0.028. Sesuaikan semua angka dengan foto.`
+
+const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
+const ACTIONS = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
+function cleanAction(a, fallback) {
+  if (a === null) return undefined
+  const src = a && ACTIONS.has(a.type) ? a : fallback
+  return src && ACTIONS.has(src.type) ? { type: src.type, amount: clamp(src.amount, 0.02, 160, src.type === 'pop_up' ? 0.1 : src.type === 'slide_out' ? 0.28 : 80) } : undefined
+}
+const cleanTufts = (t) => (Array.isArray(t) && t.length === 2 && t.every(Number.isFinite) ? [Math.round(clamp(t[0], 2, 14)), Math.round(clamp(t[1], 1, 8))] : undefined)
+const cleanCamera = (c) => ({ yaw: clamp(c?.yaw, -180, 180, 0), pitch: clamp(c?.pitch, 0, 80, 10) })
+
+/** Rapikan satu komponen dari AI; properti yang kosong atau tidak valid diambil dari komponen aslinya. */
+function cleanPart(p, orig) {
+  const action = cleanAction(p?.action, orig?.action)
+  const shape = SHAPES.includes(p?.shape) ? p.shape : (orig?.shape || 'rounded_box')
+  const tufts = shape === 'tufted_back' ? cleanTufts(p?.tufts) || cleanTufts(orig?.tufts) : undefined
+  return {
+    label: String(p?.label || orig?.label || 'Bagian baru').slice(0, 50),
+    shape,
+    size: [
+      clamp(p?.size?.[0], 0.004, 6, orig?.size?.[0] ?? 0.1),
+      clamp(p?.size?.[1], 0.002, 4, orig?.size?.[1] ?? 0.02),
+      clamp(p?.size?.[2], 0.004, 6, orig?.size?.[2] ?? 0.1),
+    ],
+    pos: [
+      clamp(p?.pos?.[0], -5, 5, orig?.pos?.[0] ?? 0),
+      clamp(p?.pos?.[1], -1, 5, orig?.pos?.[1] ?? 0.5),
+      clamp(p?.pos?.[2], -5, 5, orig?.pos?.[2] ?? 0),
+    ],
+    rot: [
+      clamp(p?.rot?.[0], -3.15, 3.15, orig?.rot?.[0] ?? 0),
+      clamp(p?.rot?.[1], -3.15, 3.15, orig?.rot?.[1] ?? 0),
+      clamp(p?.rot?.[2], -3.15, 3.15, orig?.rot?.[2] ?? 0),
+    ],
+    radius: clamp(p?.radius, 0.002, 0.25, orig?.radius ?? 0.015),
+    color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : (orig?.color || '#333333'),
+    material: cleanMaterial(p?.material, orig?.material || 'metal'),
+    ...(tufts ? { tufts } : {}),
+    ...(action ? { action } : {}),
+  }
+}
+
+/** Ambil daftar ubah/tambah/hapus dari balasan AI, buang yang menunjuk komponen yang tidak ada. */
+function cleanChanges(parsed, parts) {
+  const list = (v) => (Array.isArray(v) ? v : [])
+  const exists = (idx) => Number.isInteger(idx) && idx >= 0 && idx < parts.length
+  return {
+    updates: list(parsed.updates)
+      .map((u) => ({ index: Number(u?.index), part: u?.part }))
+      .filter((u) => exists(u.index) && u.part)
+      .map((u) => ({ index: u.index, part: cleanPart(u.part, parts[u.index]) })),
+    addParts: list(parsed.addParts).slice(0, 20).map((p) => cleanPart(p, null)),
+    deleteIndices: list(parsed.deleteIndices).map(Number).filter(exists),
+  }
+}
+
 const VISION_3D_SYSTEM = `Kamu adalah Principal 3D CAD Furniture Engineer di InCAD. Tugasmu mengubah foto referensi atau prompt teks user menjadi model 3D JSON yang SANGAT AKURAT, presisi secara geometri, dan mematuhi SETIAP detail permintaan user.
 
 BALAS HANYA SATU OBJEK JSON VALID (tanpa markdown fence, tanpa teks di luar JSON).
@@ -392,21 +489,15 @@ SKEMA:
   "reply": "Ringkasan singkat 1 kalimat bahasa Indonesia santai tentang desain yang dibuat atau direvisi",
   "name": "Nama singkat furnitur (maks 40 huruf)",
   "widthMm": 3000,
+  "camera": { "yaw": 0, "pitch": 10 },
   "parts": [
     {
-      "label": "Nama bagian unik & jelas",
-      "shape": "cushion | rounded_box | box | cylinder | sphere | cone",
-      "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
-      "pos": [x_meter, y_meter, z_meter],
-      "rot": [rx_radian, ry_radian, rz_radian],
-      "radius": 0.02,
-      "color": "#rrggbb",
-      "material": "fabric | leather | wood | metal | glass | marble | plastic",
-      "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }
+      ${PART_SCHEMA}
     }
   ]
 }
 (Properti "action" OPSIONAL — isi hanya untuk bagian bergerak.)
+("camera" = sudut pengambilan foto referensi dalam derajat. yaw 0 = tepat dari depan, positif = kamera di sisi kanan (+X) furnitur, negatif = sisi kiri. pitch 0 = sejajar furnitur, positif = dilihat dari atas. Tanpa foto, pakai nilai contoh.)
 
 ATURAN PRESISI GEOMETRI (WAJIB DIPATUHI):
 1. ORIENTASI STANDAR:
@@ -426,12 +517,14 @@ ATURAN PRESISI GEOMETRI (WAJIB DIPATUHI):
    - Jika ada foto referensi: amati tipe furnitur, proporsi, lekukan/bantal, jumlah dudukan, bentuk kaki, dan warna asli foto.
 4. DETAIL STRUKTUR & AKSI INTERAKTIF:
    - Gunakan 10–45 bagian terpisah dan rapi (jangan gabungkan bagian yang seharusnya terpisah).
-   - Sofa/kursi empuk: pisahkan alas/rangka, kaki, tiap bantal dudukan (shape "cushion", radius 0.06–0.09), tiap bantal sandaran (rot.x sekitar -0.15), lengan, dan bantal dekorasi.
+   - Sofa/kursi empuk: pisahkan alas/rangka, kaki, tiap bantal dudukan, tiap sandaran (rot.x sekitar -0.15), lengan, dan bantal dekorasi. Bentuknya ikuti aturan nomor 6.
    - Charging station / stop kontak meja yang bisa dibuka: untuk SETIAP unit, buat 2 bagian terpisah:
      (a) "Soket Charging N" (kotak/bingkai gelap #18181b sedikit masuk/rata permukaan meja + detail port abu-abu), dan
      (b) "Tutup Charging N" (panel tipis 8mm tepat di atasnya, warna #27272a, material "metal", dengan "action": { "type": "flip_open", "amount": 85 } agar saat diklik terbuka terlihat soket di bawahnya!).
    - Laci yang bisa ditarik: buat "Laci N" dengan "action": { "type": "slide_out", "amount": 0.28 }.
-   - Pintu lemari: buat "Pintu Kiri/Kanan" dengan "action": { "type": "hinge_left" / "hinge_right", "amount": 95 }.`
+   - Pintu lemari: buat "Pintu Kiri/Kanan" dengan "action": { "type": "hinge_left" / "hinge_right", "amount": 95 }.
+5. ${MATERIAL_RULES}
+6. ${SHAPE_RULES}`
 
 async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory }) {
   if (!AI.key) throw new Error('Gateway AI belum dikonfigurasi di server.')
@@ -483,14 +576,9 @@ async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory 
     const parsed = extractJsonObject(text)
     if (!parsed) throw new Error('AI tidak mengembalikan format JSON 3D yang valid.')
     if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) throw new Error('Spesifikasi 3D tidak memiliki bagian.')
-    const okShapes = new Set(['cushion', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone'])
-    const okMats = new Set(['fabric', 'leather', 'wood', 'metal', 'glass', 'marble', 'plastic'])
-    const okActions = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
-    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
-    const cleanAction = (a) => (a && okActions.has(a.type) ? { type: a.type, amount: clamp(a.amount, 0.02, 160, a.type === 'pop_up' ? 0.1 : a.type === 'slide_out' ? 0.28 : 80) } : undefined)
     const parts = parsed.parts.slice(0, 60).map((p, i) => ({
       label: String(p?.label || `Bagian ${i + 1}`).slice(0, 50),
-      shape: okShapes.has(p?.shape) ? p.shape : 'rounded_box',
+      shape: SHAPES.includes(p?.shape) ? p.shape : 'rounded_box',
       size: [
         clamp(p?.size?.[0], 0.01, 6, 0.5),
         clamp(p?.size?.[1], 0.01, 4, 0.5),
@@ -508,12 +596,14 @@ async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory 
       ],
       radius: clamp(p?.radius, 0.005, 0.25, p?.shape === 'cushion' ? 0.07 : 0.025),
       color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#8c857b',
-      material: okMats.has(p?.material) ? p.material : 'wood',
+      material: cleanMaterial(p?.material, 'wood'),
+      ...(p?.shape === 'tufted_back' && cleanTufts(p.tufts) ? { tufts: cleanTufts(p.tufts) } : {}),
       ...(cleanAction(p?.action) ? { action: cleanAction(p.action) } : {}),
     }))
     job.spec = {
       name: String(parsed.name || 'Model 3D AI').slice(0, 50),
       widthMm: Math.round(clamp(parsed.widthMm, 300, 6000, 1600)),
+      camera: cleanCamera(image ? parsed.camera : currentSpec?.camera),
       parts,
     }
     job.reply = String(parsed.reply || (isRefine ? `Desain "${job.spec.name}" sudah diperbarui (${parts.length} komponen).` : `Desain "${job.spec.name}" selesai dibuat (${parts.length} komponen).`)).slice(0, 300)
@@ -526,11 +616,140 @@ async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory 
   }
 }
 
+// ---------- Bandingkan hasil 3D dengan foto ----------
+// Berapa kali AI boleh memperbaiki hasilnya. Tiap perbaikan dicek ulang, jadi panggilan AI tambahan maksimal = nilai ini + 1. 0 = mati.
+const FIX_ROUNDS = Math.round(clamp(Number(process.env.INCAD_3D_FIX_ROUNDS ?? 1), 0, 4, 1))
+
+const REVIEW_3D_SYSTEM = `Kamu adalah pemeriksa kualitas model 3D furnitur di InCAD. Kamu menerima FOTO ASLI dan RENDER 3D dari model yang dibuat berdasarkan foto itu, plus JSON modelnya. Tugasmu mencari perbedaan BENTUK yang terlihat jelas dan memperbaikinya.
+
+BALAS HANYA SATU OBJEK JSON VALID (tanpa markdown fence, tanpa teks di luar JSON).
+
+SKEMA:
+{
+  "differences": ["Lengan di foto mekar ke luar, di render tegak lurus"],
+  "better": "current | previous",
+  "ok": false,
+  "summary": "lengan dibuat lebih mekar dan sandaran dinaikkan 6 cm",
+  "remaining": "motif anyaman di sisi samping belum bisa ditiru",
+  "camera": { "yaw": 0, "pitch": 10 },
+  "updates": [
+    { "index": 0, "part": {
+      ${PART_SCHEMA}
+    } }
+  ],
+  "addParts": [],
+  "deleteIndices": []
+}
+
+ATURAN:
+1. Isi "differences" dulu, urut dari yang paling terlihat: siluet, proporsi tinggi/lebar, jumlah bagian, posisi, kemiringan, bentuk lengan/sandaran, kaki (jumlah, kemiringan, tebal, letak depan/belakang), lalu warna dan bahan. Bandingkan dengan patokan, misalnya "puncak lengan ada di setengah tinggi sandaran".
+2. ABAIKAN latar, bayangan, pencahayaan, kerutan kecil, dan benda lain di sekitar furnitur.
+3. "ok": true kalau tidak ada perbedaan bentuk yang berarti; kosongkan "updates", "addParts", "deleteIndices".
+4. Kalau belum ok, ubah HANYA komponen yang memang beda. Di "updates" cukup tulis properti yang berubah, sisanya tetap. Jaga supaya komponen tetap menempel dan tidak saling menembus. "pos" adalah titik tengah dalam meter; X kanan, Y atas, Z depan.
+5. Bagian yang tidak terlihat di foto jangan diubah.
+6. Instruksi tambahan dari user SELALU menang atas foto (mis. user minta warna lain).
+7. "summary": satu frasa Indonesia santai tentang yang kamu perbaiki, huruf kecil, tanpa titik. "remaining": perbedaan yang tidak bisa ditiru dengan bentuk yang ada, atau "" kalau tidak ada.
+8. "camera": perbaiki kalau sudut render jelas beda dari sudut foto. yaw positif = kamera di sisi kanan furnitur, pitch positif = dari atas.
+9. "better" hanya diisi kalau ada RENDER SEBELUMNYA: pilih mana yang bentuknya lebih mirip FOTO ASLI. Kalau ragu, pilih "previous".
+10. ${MATERIAL_RULES}
+11. ${SHAPE_RULES}`
+
+async function runReview3d(job, { image, render, previousRender, spec, prompt, canFix }) {
+  job.stage = 'AI membandingkan hasil dengan foto...'
+  job.progress = 30
+  const picture = (title, url) => [{ type: 'text', text: title }, { type: 'image_url', image_url: { url } }]
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), 150_000)
+  try {
+    const r = await fetch(AI.url, {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + AI.key },
+      body: JSON.stringify({
+        model: AI.model,
+        temperature: 0.1,
+        messages: [
+          { role: 'system', content: REVIEW_3D_SYSTEM },
+          {
+            role: 'user',
+            content: [
+              ...picture('FOTO ASLI:', image),
+              ...(previousRender ? picture('RENDER SEBELUMNYA ("previous"):', previousRender) : []),
+              ...picture(previousRender ? 'RENDER SAAT INI ("current"):' : 'RENDER 3D:', render),
+              {
+                type: 'text',
+                text: `MODEL SAAT INI (JSON):\n${JSON.stringify({ ...spec, parts: spec.parts.map((p, index) => ({ index, ...p })) })}`
+                  + (prompt ? `\n\nINSTRUKSI TAMBAHAN USER:\n${prompt}` : '')
+                  + (canFix ? '' : '\n\nIni pengecekan terakhir: isi "differences", "better", "ok", dan "remaining" saja. Kosongkan "updates", "addParts", "deleteIndices".'),
+              },
+            ],
+          },
+        ],
+      }),
+    })
+    const d = await r.json().catch(() => null)
+    const text = d?.choices?.[0]?.message?.content || ''
+    if (!r.ok || !text) throw new Error(d?.error?.message || `Gateway AI gagal merespons (${r.status})`)
+    const parsed = extractJsonObject(text)
+    if (!parsed) throw new Error('Format balasan pembanding tidak valid.')
+
+    const { updates, addParts, deleteIndices } = cleanChanges(parsed, spec.parts)
+    let fixed = null
+    if (canFix && parsed.ok !== true && (updates.length || addParts.length || deleteIndices.length)) {
+      const gone = new Set(deleteIndices)
+      const changed = new Map(updates.map((u) => [u.index, u.part]))
+      const parts = [...spec.parts.map((p, i) => changed.get(i) || p).filter((_, i) => !gone.has(i)), ...addParts].slice(0, 60)
+      if (parts.length) fixed = { ...spec, camera: parsed.camera ? cleanCamera(parsed.camera) : spec.camera, parts }
+    }
+    job.review = {
+      ok: parsed.ok === true,
+      better: previousRender && parsed.better !== 'current' ? 'previous' : 'current',
+      summary: String(parsed.summary || '').slice(0, 200),
+      remaining: String(parsed.remaining || '').slice(0, 200),
+      spec: fixed,
+    }
+    job.progress = 100
+    job.status = 'done'
+    console.log(`[ai3d] review ok=${job.review.ok} better=${job.review.better} updates=${updates.length} add=${addParts.length} delete=${deleteIndices.length}`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const isImageDataUrl = (v) => typeof v === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v)
+
+async function ai3dReview(req, res) {
+  if (!AI.key) return json(res, 503, { error: 'Gateway AI belum dikonfigurasi di server.' })
+  let body
+  try { body = JSON.parse(await readBody(req, 8_000_000)) } catch { return json(res, 400, { error: 'Permintaan tidak valid.' }) }
+  const { image, render, previousRender, spec } = body || {}
+  const rawParts = Array.isArray(spec?.parts) ? spec.parts.slice(0, 60) : []
+  if (!isImageDataUrl(image) || !isImageDataUrl(render) || (previousRender && !isImageDataUrl(previousRender)) || !rawParts.length) {
+    return json(res, 400, { error: 'Foto, render, atau spesifikasi 3D tidak valid.' })
+  }
+  const id = crypto.randomUUID()
+  const job = { id, provider: 'vision', status: 'running', progress: 5, stage: 'Menyiapkan perbandingan...', review: null, error: null, created: Date.now() }
+  ai3dJobs.set(id, job)
+  json(res, 202, { job: id })
+  runReview3d(job, {
+    image,
+    render,
+    previousRender,
+    spec: { name: String(spec.name || 'Model 3D AI').slice(0, 50), widthMm: clamp(spec.widthMm, 300, 6000, 1600), camera: cleanCamera(spec.camera), parts: rawParts.map((p) => cleanPart(p, null)) },
+    prompt: String(body.prompt || '').trim().slice(0, 1000),
+    canFix: body.canFix !== false,
+  }).catch((e) => {
+    job.status = 'error'
+    job.error = String(e?.message || e).slice(0, 300)
+    console.error('[ai3d] review error:', job.error)
+  })
+}
+
 async function ai3dStart(req, res) {
   let body
   try { body = JSON.parse(await readBody(req, 6_000_000)) } catch { return json(res, 400, { error: 'Permintaan tidak valid.' }) }
   const provider = AI3D_PROVIDERS.includes(body?.provider) ? body.provider : 'demo'
-  const image = typeof body?.image === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(body.image) ? body.image : ''
+  const image = isImageDataUrl(body?.image) ? body.image : ''
   const mode = image ? 'image' : (body?.mode === 'image' ? 'image' : 'text')
   const prompt = String(body?.prompt || '').trim().slice(0, 1000)
   const currentSpec = body?.currentSpec && Array.isArray(body.currentSpec.parts) ? body.currentSpec : null
@@ -556,7 +775,7 @@ async function ai3dStart(req, res) {
 function ai3dPoll(res, id) {
   const j = ai3dJobs.get(id)
   if (!j) return json(res, 404, { error: 'Tugas 3D tidak ditemukan atau sudah kedaluwarsa.' })
-  json(res, 200, { status: j.status, progress: j.progress, stage: j.stage, modelUrl: j.modelUrl, spec: j.spec, reply: j.reply, error: j.error })
+  json(res, 200, { status: j.status, progress: j.progress, stage: j.stage, modelUrl: j.modelUrl, spec: j.spec, review: j.review, reply: j.reply, error: j.error })
 }
 
 function ai3dFile(res, id) {
@@ -609,15 +828,7 @@ SKEMA:
     {
       "index": 0,
       "part": {
-        "label": "Nama bagian",
-        "shape": "cushion | rounded_box | box | cylinder | sphere | cone",
-        "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
-        "pos": [x_meter, y_meter, z_meter],
-        "rot": [rx_radian, ry_radian, rz_radian],
-        "radius": 0.02,
-        "color": "#rrggbb",
-        "material": "fabric | leather | wood | metal | glass | marble | plastic",
-        "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }
+        ${PART_SCHEMA}
       }
     }
   ],
@@ -635,7 +846,9 @@ ATURAN PRESISI (WAJIB DIPATUHI):
    - Jika berupa charging station/kotak kabel yang bisa dibuka: buat "Tutup Charging N" dengan "action": { "type": "flip_open", "amount": 85 } agar saat diklik terbuka!
 4. AKSI INTERAKTIF: Jika user meminta komponen yang sudah ada bisa dibuka/ditekan/ditarik/pop-up → ubah di "updates" dan pasang properti "action" ("flip_open", "pop_up", "slide_out", "hinge_left", atau "hinge_right").
 5. UBAH UKURAN/POSISI/WARNA/BAHAN: Konversi mm/cm ke meter (100 mm = 0.1 m, 10 cm = 0.1 m). Pertahankan properti lain yang tidak diminta diubah.
-6. Minimal salah satu dari "updates", "addParts", atau "deleteIndices" wajib terisi.`
+6. Minimal salah satu dari "updates", "addParts", atau "deleteIndices" wajib terisi.
+7. ${MATERIAL_RULES}
+8. ${SHAPE_RULES}`
 
 async function ai3dEditPart(req, res) {
   if (!AI.key) return json(res, 503, { error: 'Gateway AI belum dikonfigurasi di server.' })
@@ -682,7 +895,7 @@ async function ai3dEditPart(req, res) {
               selectedIndices,
               selectedItems,
               recentEdits: recentHistory,
-              allPartsSummary: spec.parts.map((p, idx) => ({ index: idx, label: p.label, shape: p.shape, size: p.size, pos: p.pos, color: p.color, material: p.material, action: p.action })),
+              allPartsSummary: spec.parts.map((p, idx) => ({ index: idx, label: p.label, shape: p.shape, tufts: p.tufts, size: p.size, pos: p.pos, color: p.color, material: p.material, action: p.action })),
               instruction,
             }),
           },
@@ -694,53 +907,7 @@ async function ai3dEditPart(req, res) {
     if (!r.ok || !text) return json(res, 502, { error: d?.error?.message || `Gateway AI gagal merespons (${r.status})` })
     const parsed = extractJsonObject(text)
     if (!parsed) return json(res, 502, { error: 'Format balasan AI tidak valid. Coba kirim ulang.' })
-    const okShapes = new Set(['cushion', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone'])
-    const okMats = new Set(['fabric', 'leather', 'wood', 'metal', 'glass', 'marble', 'plastic'])
-    const okActions = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
-    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
-    const cleanAction = (a, fb) => {
-      if (a === null) return undefined
-      const src = a && okActions.has(a.type) ? a : fb
-      return src && okActions.has(src.type) ? { type: src.type, amount: clamp(src.amount, 0.02, 160, src.type === 'pop_up' ? 0.1 : src.type === 'slide_out' ? 0.28 : 80) } : undefined
-    }
-    const cleanPart = (p, orig) => {
-      const action = cleanAction(p?.action, orig?.action)
-      return {
-        label: String(p?.label || orig?.label || 'Bagian baru').slice(0, 50),
-        shape: okShapes.has(p?.shape) ? p.shape : (orig?.shape || 'rounded_box'),
-        size: [
-          clamp(p?.size?.[0], 0.004, 6, orig?.size?.[0] ?? 0.1),
-          clamp(p?.size?.[1], 0.002, 4, orig?.size?.[1] ?? 0.02),
-          clamp(p?.size?.[2], 0.004, 6, orig?.size?.[2] ?? 0.1),
-        ],
-        pos: [
-          clamp(p?.pos?.[0], -5, 5, orig?.pos?.[0] ?? 0),
-          clamp(p?.pos?.[1], -1, 5, orig?.pos?.[1] ?? 0.5),
-          clamp(p?.pos?.[2], -5, 5, orig?.pos?.[2] ?? 0),
-        ],
-        rot: [
-          clamp(p?.rot?.[0], -3.15, 3.15, orig?.rot?.[0] ?? 0),
-          clamp(p?.rot?.[1], -3.15, 3.15, orig?.rot?.[1] ?? 0),
-          clamp(p?.rot?.[2], -3.15, 3.15, orig?.rot?.[2] ?? 0),
-        ],
-        radius: clamp(p?.radius, 0.002, 0.25, orig?.radius ?? 0.015),
-        color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : (orig?.color || '#333333'),
-        material: okMats.has(p?.material) ? p.material : (orig?.material || 'metal'),
-        ...(action ? { action } : {}),
-      }
-    }
-
-    const updates = []
-    for (const u of Array.isArray(parsed.updates) ? parsed.updates : []) {
-      const idx = Number(u?.index)
-      if (!Number.isInteger(idx) || idx < 0 || idx >= spec.parts.length || !u?.part) continue
-      updates.push({ index: idx, part: cleanPart(u.part, spec.parts[idx]) })
-    }
-    const addParts = (Array.isArray(parsed.addParts) ? parsed.addParts : []).slice(0, 20).map((p) => cleanPart(p, null))
-    const deleteIndices = (Array.isArray(parsed.deleteIndices) ? parsed.deleteIndices : [])
-      .map(Number)
-      .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < spec.parts.length)
-
+    const { updates, addParts, deleteIndices } = cleanChanges(parsed, spec.parts)
     if (!updates.length && !addParts.length && !deleteIndices.length) {
       return json(res, 422, { error: 'AI tidak menghasilkan perubahan pada komponen.' })
     }
@@ -769,9 +936,11 @@ http.createServer((req, res) => {
       defaultProvider: process.env.INCAD_3D_PROVIDER || (envKeyFor('fal') ? 'fal' : envKeyFor('meshy') ? 'meshy' : envKeyFor('tripo') ? 'tripo' : AI.key ? 'vision' : 'demo'),
       configured: { vision: !!AI.key, fal: !!envKeyFor('fal'), meshy: !!envKeyFor('meshy'), tripo: !!envKeyFor('tripo') },
       visionModel: AI.model || '',
+      fixRounds: FIX_ROUNDS,
     })
   }
   if (p === '/api/3d/generate' && req.method === 'POST') { ai3dStart(req, res); return }
+  if (p === '/api/3d/review' && req.method === 'POST') { ai3dReview(req, res); return }
   if (p === '/api/3d/edit-part' && req.method === 'POST') { ai3dEditPart(req, res); return }
   const a3m = p.match(/^\/api\/3d\/job\/([0-9a-f-]{36})$/)
   if (a3m && req.method === 'GET') return ai3dPoll(res, a3m[1])

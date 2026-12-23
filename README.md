@@ -14,6 +14,8 @@ node scripts/serve-dist.mjs 4520
 
 Buka `http://127.0.0.1:4520`. Untuk Chat AI, isi `INCAD_AI_KEY` dan `INCAD_AI_MODEL` di environment server sebelum menjalankan proses. `INCAD_AI_URL` opsional; default-nya endpoint Chat Completions OpenAI. Gunakan kredensial sendiri, jangan commit nilainya. Gunakan model yang mendukung tool calling dan, jika memakai foto, input gambar.
 
+Di AI 3D Studio, hasil dari foto dibandingkan lagi dengan foto aslinya sebelum ditampilkan. `INCAD_3D_FIX_ROUNDS` mengatur berapa kali AI boleh memperbaiki hasilnya (default 1, maksimal 4). Tiap perbaikan dicek ulang, jadi satu foto memakai paling banyak nilai itu + 2 panggilan AI. Isi `0` untuk mematikan perbandingan.
+
 Untuk ekspor, jalankan `bash engine/setup.sh` (Linux x86-64, Python 3.12 dan venv). Setup ini memasang CadCraft dan dependensi Python di folder proyek. Server ini untuk penggunaan lokal, bukan deployment publik.
 
 Stack: Vite 8, React 19, TypeScript, Tailwind v4, dan shadcn/ui.

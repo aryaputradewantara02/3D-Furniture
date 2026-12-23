@@ -19,7 +19,8 @@ import { Separator } from "@/components/ui/separator"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { GlbViewer, buildGlbFromSpec, generateDemoGlb, type CameraView, type ModelStats, type PartAction, type PartActionType, type Vision3dPart, type Vision3dSpec } from "./GlbViewer"
+import { DEFAULT_EXPOSURE, GlbViewer, buildGlbFromSpec, generateDemoGlb, type CameraView, type ModelStats, type PartAction, type PartActionType, type Vision3dPart, type Vision3dSpec } from "./GlbViewer"
+import { matchToPhoto, waitForJob } from "./photoCheck"
 
 type ProviderId = "vision" | "demo" | "fal" | "meshy" | "tripo"
 
@@ -27,6 +28,8 @@ type ServerConfig = {
   defaultProvider: ProviderId
   configured: Record<"vision" | "fal" | "meshy" | "tripo", boolean>
   visionModel?: string
+  /** Berapa kali AI boleh memperbaiki hasil setelah dibandingkan dengan foto (0 = tidak dibandingkan) */
+  fixRounds?: number
 }
 
 type GeneratedItem = {
@@ -93,11 +96,17 @@ const MATERIAL_DENSITY: Record<Vision3dPart["material"], number> = {
 const SHAPE_LABEL: Record<Vision3dPart["shape"], string> = {
   rounded_box: "Kotak Halus",
   cushion: "Bantal Empuk",
+  curved_arm: "Lengan Melengkung",
+  tufted_back: "Sandaran Berkancing",
+  splayed_leg: "Kaki Miring",
   box: "Kotak Tegas",
   cylinder: "Silinder / Bulat",
   sphere: "Bola / Oval",
   cone: "Kerucut",
 }
+
+// Bentuk empuk tidak mengisi penuh kotak ukurannya; dipakai untuk perkiraan volume & berat
+const SOFT_FILL: Partial<Record<Vision3dPart["shape"], number>> = { cushion: 0.8, curved_arm: 0.46, tufted_back: 0.9 }
 
 const ACTION_LABEL: Record<PartActionType, string> = {
   flip_open: "Buka Tutup (Flip-Open)",
@@ -128,6 +137,14 @@ function calcPartSpec(part: Vision3dPart, scaleX: number, scaleY: number, scaleZ
     const r = Math.max(wM, dM) / 2
     volumeM3 = (1 / 3) * Math.PI * r * r * hM
     areaM2 = Math.PI * r * (r + Math.hypot(r, hM))
+  }
+
+  volumeM3 *= SOFT_FILL[part.shape] ?? 1
+  if (part.shape === "splayed_leg") {
+    // Kotak ukurannya termasuk kemiringan, jadi volume dihitung dari batang kakinya saja
+    const r = Math.min(part.radius || 0.025, wM / 2, dM / 2)
+    volumeM3 = Math.PI * r * r * hM * 0.6
+    areaM2 = 2 * Math.PI * r * hM * 0.76
   }
 
   const weightKg = volumeM3 * (MATERIAL_DENSITY[part.material] ?? 650)
@@ -243,7 +260,7 @@ export default function Ai3dStudio({
   const [dimH, setDimH] = useState<number>(775)
   const [origDims, setOrigDims] = useState<{ w: number; d: number; h: number }>({ w: 3000, d: 1200, h: 775 })
   const [lockRatio, setLockRatio] = useState(false)
-  const [exposure, setExposure] = useState<number>(1.08)
+  const [exposure, setExposure] = useState<number>(DEFAULT_EXPOSURE)
   const [wireframe, setWireframe] = useState(false)
   const [autoRotate, setAutoRotate] = useState(false)
   const [showGrid, setShowGrid] = useState(true)
@@ -565,57 +582,69 @@ export default function Ai3dStudio({
         throw new Error(startData.error || `Server menolak permintaan (${res.status})`)
       }
 
-      // Polling status job sampai selesai
       const jobId = startData.job as string
-      while (true) {
-        await new Promise((r) => setTimeout(r, 1500))
-        const pr = await fetch(`/api/3d/job/${jobId}`)
-        const st = await pr.json().catch(() => null)
-        if (!pr.ok || !st) throw new Error(st?.error || "Gagal memeriksa progres AI 3D.")
-        setProgress(st.progress ?? 50)
-        setStageText(st.stage || "Memproses 3D...")
-        if (st.status === "done" && (st.modelUrl || st.spec)) {
-          let blob: Blob | undefined
-          let itemLabel = trimmedPrompt ? trimmedPrompt.slice(0, 42) : `AI 3D (${PROVIDER_META[provider].name})`
-          let specWidthMm: number | undefined
-          let savedSpec: Vision3dSpec | undefined
-          if (st.spec) {
-            const spec = st.spec as Vision3dSpec
-            savedSpec = spec
-            setStageText("Merender mesh .GLB di browser...")
-            blob = await buildGlbFromSpec(spec)
-            if (spec.name) itemLabel = spec.name
-            if (spec.widthMm) specWidthMm = spec.widthMm
-          }
-          const doneTime = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
-          const item: GeneratedItem = {
-            id: jobId,
-            label: itemLabel,
-            provider,
-            mode: effectiveMode,
-            prompt: trimmedPrompt || undefined,
-            thumb: attachedImg || undefined,
-            modelUrl: st.modelUrl || undefined,
-            blob,
-            spec: savedSpec,
-            createdAt: doneTime,
-          }
-          setItems((prev) => [item, ...prev])
-          await loadItemIntoViewer(item, specWidthMm)
-          if (isNew && name === "Desain AI 3D Baru") setName(item.label)
-          setChatMsgs((prev) => [...prev, {
-            id: "a-" + jobId.slice(0, 8),
-            role: "assistant",
-            text: st.reply || `Model "${itemLabel}" selesai dibuat.`,
-            itemId: item.id,
-            itemLabel,
-            partsCount: savedSpec?.parts.length,
-            time: doneTime,
-          }])
-          break
+      const fixRounds = provider === "vision" && attachedImg ? serverCfg?.fixRounds ?? 0 : 0
+      // Kalau hasilnya masih akan dibandingkan dengan foto, sisakan ruang di progress bar
+      const generateShare = fixRounds > 0 ? 0.6 : 1
+      const st = await waitForJob(jobId, (tick) => {
+        setProgress(Math.round((tick.progress ?? 50) * generateShare))
+        setStageText(tick.stage || "Memproses 3D...")
+      })
+      if (!st.modelUrl && !st.spec) throw new Error("AI 3D selesai tanpa hasil model.")
+
+      let blob: Blob | undefined
+      let itemLabel = trimmedPrompt ? trimmedPrompt.slice(0, 42) : `AI 3D (${PROVIDER_META[provider].name})`
+      let specWidthMm: number | undefined
+      let savedSpec: Vision3dSpec | undefined
+      let checkNote = ""
+      if (st.spec) {
+        savedSpec = st.spec
+        if (fixRounds > 0) {
+          const matched = await matchToPhoto({
+            spec: st.spec,
+            photo: attachedImg,
+            prompt: trimmedPrompt,
+            fixRounds,
+            onCheck: (n, total) => {
+              setProgress(60 + Math.round((35 * (n - 0.5)) / total))
+              setStageText(n === 1 ? "Membandingkan hasil dengan foto..." : `Mengecek ulang setelah diperbaiki (${n}/${total})...`)
+            },
+          })
+          savedSpec = matched.spec
+          blob = matched.blob
+          checkNote = matched.note
+        } else {
+          setStageText("Merender mesh .GLB di browser...")
+          blob = await buildGlbFromSpec(st.spec)
         }
-        if (st.status === "error") throw new Error(st.error || "Generasi AI 3D gagal.")
+        if (savedSpec.name) itemLabel = savedSpec.name
+        if (savedSpec.widthMm) specWidthMm = savedSpec.widthMm
       }
+      const doneTime = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
+      const item: GeneratedItem = {
+        id: jobId,
+        label: itemLabel,
+        provider,
+        mode: effectiveMode,
+        prompt: trimmedPrompt || undefined,
+        thumb: attachedImg || undefined,
+        modelUrl: st.modelUrl || undefined,
+        blob,
+        spec: savedSpec,
+        createdAt: doneTime,
+      }
+      setItems((prev) => [item, ...prev])
+      await loadItemIntoViewer(item, specWidthMm)
+      if (isNew && name === "Desain AI 3D Baru") setName(item.label)
+      setChatMsgs((prev) => [...prev, {
+        id: "a-" + jobId.slice(0, 8),
+        role: "assistant",
+        text: [st.reply || `Model "${itemLabel}" selesai dibuat.`, checkNote].filter(Boolean).join(" "),
+        itemId: item.id,
+        itemLabel,
+        partsCount: savedSpec?.parts.length,
+        time: doneTime,
+      }])
     } catch (e: any) {
       const msg = String(e?.message || e)
       setError(msg)
@@ -1410,6 +1439,9 @@ export default function Ai3dStudio({
                         <SelectContent>
                           <SelectItem value="rounded_box" className="text-xs">Kotak Halus</SelectItem>
                           <SelectItem value="cushion" className="text-xs">Bantal Empuk</SelectItem>
+                          <SelectItem value="curved_arm" className="text-xs">Lengan Melengkung</SelectItem>
+                          <SelectItem value="tufted_back" className="text-xs">Sandaran Berkancing</SelectItem>
+                          <SelectItem value="splayed_leg" className="text-xs">Kaki Miring</SelectItem>
                           <SelectItem value="box" className="text-xs">Kotak Tegas</SelectItem>
                           <SelectItem value="cylinder" className="text-xs">Silinder / Bulat</SelectItem>
                           <SelectItem value="sphere" className="text-xs">Bola / Oval</SelectItem>
