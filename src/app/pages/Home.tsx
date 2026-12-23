@@ -43,7 +43,7 @@ export default function Home() {
         <CardContent className="grid min-w-0 gap-1">
           {listProjects().slice(0, 5).map((p) => (
             <a key={p.id} href={href("/proyek/" + p.id)} className="-mx-2 flex min-w-0 items-center gap-3 rounded-xl p-2 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50">
-              <Thumb color={p.thumb} className="size-14 shrink-0" />
+              <Thumb color={p.thumb} project={p} className="size-14 shrink-0" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{p.name}</p>
                 <p className="truncate text-xs text-muted-foreground">{p.client} · v{p.version} · {p.updated}</p>

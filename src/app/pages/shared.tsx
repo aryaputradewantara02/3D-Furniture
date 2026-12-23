@@ -1,21 +1,118 @@
-import { useState } from "react"
-import { FilePlus2, ImageUp, LayoutTemplate } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { FilePlus2, ImageUp, LayoutTemplate, Rotate3d } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
+import { MiniSpecViewer, renderSpecThumbnail } from "@/ai3d/GlbViewer"
 import { STATUS, type Status } from "../mock"
+import { updateProjectThumb } from "../store"
 import { go } from "../router"
 
 export function StatusBadge({ s }: { s: Status }) {
   return <span className={cn("inline-flex h-6 items-center rounded-md px-2 text-xs font-medium", STATUS[s].cls)}>{STATUS[s].label}</span>
 }
 
-/** Thumbnail proyek: siluet meja dari warna material utama (pengganti render 3D sampai ekspor gambar tersedia) */
-export function Thumb({ color, className }: { color: string; className?: string }) {
+/** Thumbnail proyek: mendukung 3D interaktif langsung di dalam kartu (drag putar, scroll zoom) atau snapshot 3D */
+export function Thumb({
+  color,
+  project,
+  interactive,
+  onOpen,
+  className,
+}: {
+  color: string
+  project?: { id: string; thumb?: string; design?: any }
+  interactive?: boolean
+  onOpen?: () => void
+  className?: string
+}) {
+  const spec = project?.design?.ai3d?.spec
+  const initialImg = project?.thumb?.startsWith("data:image/") ? project.thumb : color?.startsWith("data:image/") ? color : ""
+  const [imgUrl, setImgUrl] = useState<string>(initialImg)
+  const [inView, setInView] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const miniRef = useRef<MiniSpecViewer | null>(null)
+  const downPos = useRef<{ x: number; y: number } | null>(null)
+
+  // Pantau visibilitas kartu agar WebGL hanya aktif saat kartu tampil di layar
+  useEffect(() => {
+    if (!interactive || !spec || !wrapRef.current) return
+    const io = new IntersectionObserver(
+      (entries) => setInView(entries.some((e) => e.isIntersecting)),
+      { rootMargin: "120px" }
+    )
+    io.observe(wrapRef.current)
+    return () => io.disconnect()
+  }, [interactive, spec])
+
+  // Jalankan MiniSpecViewer 3D interaktif
+  useEffect(() => {
+    if (!interactive || !inView || !spec || !stageRef.current) return
+    const viewer = new MiniSpecViewer(stageRef.current, spec)
+    miniRef.current = viewer
+    return () => {
+      viewer.dispose()
+      miniRef.current = null
+    }
+  }, [interactive, inView, spec])
+
+  // Fallback snapshot statis untuk tampilan tabel/kecil
+  useEffect(() => {
+    const existing = project?.thumb?.startsWith("data:image/") ? project.thumb : color?.startsWith("data:image/") ? color : ""
+    if (existing) {
+      setImgUrl(existing)
+      return
+    }
+    if (!spec || !project?.id) return
+    const snap = renderSpecThumbnail(spec)
+    if (snap) {
+      setImgUrl(snap)
+      updateProjectThumb(project.id, snap)
+    }
+  }, [color, project, spec])
+
+  if (interactive && spec) {
+    return (
+      <div
+        ref={wrapRef}
+        onMouseEnter={() => miniRef.current?.setAutoRotate(true)}
+        onMouseLeave={() => miniRef.current?.setAutoRotate(false)}
+        onPointerDown={(e) => {
+          downPos.current = { x: e.clientX, y: e.clientY }
+          miniRef.current?.setAutoRotate(false)
+        }}
+        onPointerUp={(e) => {
+          if (!downPos.current || !onOpen) return
+          const dx = e.clientX - downPos.current.x
+          const dy = e.clientY - downPos.current.y
+          downPos.current = null
+          // Klik singkat (< 5px) tetap membuka editor proyek; drag (> 5px) hanya memutar 3D
+          if (dx * dx + dy * dy < 25) onOpen()
+        }}
+        className={cn("group/thumb relative cursor-grab overflow-hidden rounded-xl bg-stage select-none active:cursor-grabbing", className)}
+      >
+        {!inView && imgUrl && <img src={imgUrl} alt="" className="h-full w-full object-cover" />}
+        <div ref={stageRef} className="h-full w-full" />
+        <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-[10px] font-medium text-muted-foreground opacity-80 shadow-sm backdrop-blur transition-opacity group-hover/thumb:opacity-100">
+          <Rotate3d className="size-3" /> 3D Interaktif
+        </span>
+      </div>
+    )
+  }
+
+  if (imgUrl) {
+    return (
+      <div onClick={onOpen} className={cn("overflow-hidden rounded-xl bg-stage", onOpen && "cursor-pointer", className)}>
+        <img src={imgUrl} alt="" className="h-full w-full object-cover" />
+      </div>
+    )
+  }
+
   return (
-    <div className={cn("grid place-items-center overflow-hidden rounded-xl bg-stage", className)}>
+    <div onClick={onOpen} className={cn("grid place-items-center overflow-hidden rounded-xl bg-stage", onOpen && "cursor-pointer", className)}>
       <svg viewBox="0 0 120 80" className="w-3/4" aria-hidden>
         <ellipse cx="60" cy="70" rx="44" ry="4" fill="rgb(0 0 0 / 0.06)" />
         <rect x="58.5" y="26" width="3" height="22" rx="1" fill="#46464a" opacity="0.55" />

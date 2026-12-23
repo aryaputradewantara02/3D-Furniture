@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  Box, Check, Copy, Camera, Download, FolderOpen, Grid3x3, ImagePlus, KeyRound,
-  Layers, Link2, Loader2, MessageSquare, Play, RotateCcw, RotateCw, Save, Send, Sparkles, Sun, Trash2, Wand2, X, Zap,
+  Box, BoxSelect, Check, Copy, Camera, Download, FolderOpen, Grid3x3, ImagePlus,
+  Layers, Link2, Loader2, MessageSquare, PanelLeftClose, PanelRightClose, PanelRightOpen, Play, RotateCcw, RotateCw, Save, Send, Sparkles, Trash2, Wand2, X, Zap,
 } from "lucide-react"
 import { EditorNav } from "@/editor/EditorNav"
 import { floating } from "@/app/AppShell"
@@ -13,10 +13,8 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
-import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { DEFAULT_EXPOSURE, GlbViewer, buildGlbFromSpec, generateDemoGlb, type CameraView, type ModelStats, type PartAction, type PartActionType, type Vision3dPart, type Vision3dSpec } from "./GlbViewer"
@@ -45,18 +43,12 @@ type GeneratedItem = {
   createdAt: string
 }
 
-type PartChatEntry = {
-  id: string
-  partLabel: string
-  prompt: string
-  reply: string
-}
-
 type RoomChatMsg = {
   id: string
   role: "user" | "assistant"
   text: string
   image?: string
+  targetLabel?: string
   itemId?: string
   itemLabel?: string
   partsCount?: number
@@ -95,11 +87,18 @@ const MATERIAL_DENSITY: Record<Vision3dPart["material"], number> = {
 
 const SHAPE_LABEL: Record<Vision3dPart["shape"], string> = {
   rounded_box: "Kotak Halus",
+<<<<<<< HEAD
   cushion: "Bantal Empuk",
   curved_arm: "Lengan Melengkung",
   tufted_back: "Sandaran Berkancing",
   splayed_leg: "Kaki Miring",
+=======
+  cushion: "Bantal Dudukan/Sandaran",
+  pillow: "Bantal Dekorasi",
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   box: "Kotak Tegas",
+  path_wall: "Dinding/Rangka Lengkung Utuh",
+  arc: "Lengkungan Sudut (Curve)",
   cylinder: "Silinder / Bulat",
   sphere: "Bola / Oval",
   cone: "Kerucut",
@@ -166,21 +165,6 @@ function calcPartSpec(part: Vision3dPart, scaleX: number, scaleY: number, scaleZ
   }
 }
 
-const KEY_STORAGE_PREFIX = "incad.ai3d.key."
-
-function readSessionKey(p: ProviderId): string {
-  if (p === "demo" || p === "vision") return ""
-  try { return sessionStorage.getItem(KEY_STORAGE_PREFIX + p) || "" } catch { return "" }
-}
-
-function writeSessionKey(p: ProviderId, val: string) {
-  if (p === "demo" || p === "vision") return
-  try {
-    if (val.trim()) sessionStorage.setItem(KEY_STORAGE_PREFIX + p, val.trim())
-    else sessionStorage.removeItem(KEY_STORAGE_PREFIX + p)
-  } catch { /* ignore */ }
-}
-
 function compressImage(file: File, maxDim = 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -224,16 +208,6 @@ export default function Ai3dStudio({
   const [pid, setPid] = useState<string>(() => projectId || newId())
   const [name, setName] = useState<string>(() => projectName || (isNew ? "Desain AI 3D Baru" : "Proyek 3D"))
   const [provider, setProvider] = useState<ProviderId>("vision")
-  const [serverCfg, setServerCfg] = useState<ServerConfig>({
-    defaultProvider: "vision",
-    configured: { vision: false, fal: false, meshy: false, tripo: false },
-  })
-  const [apiKeys, setApiKeys] = useState<Record<"fal" | "meshy" | "tripo", string>>(() => ({
-    fal: readSessionKey("fal"),
-    meshy: readSessionKey("meshy"),
-    tripo: readSessionKey("tripo"),
-  }))
-  const [keyDialogOpen, setKeyDialogOpen] = useState(false)
 
   const [refImage, setRefImage] = useState<string>("")
   const [prompt, setPrompt] = useState<string>("")
@@ -247,10 +221,6 @@ export default function Ai3dStudio({
   const [chatMsgs, setChatMsgs] = useState<RoomChatMsg[]>([])
   const [stats, setStats] = useState<ModelStats | null>(null)
   const [selectedPartIndices, setSelectedPartIndices] = useState<number[]>([])
-  const [partChatInput, setPartChatInput] = useState("")
-  const [partChatBusy, setPartChatBusy] = useState(false)
-  const [partChatErr, setPartChatErr] = useState("")
-  const [partChatLog, setPartChatLog] = useState<PartChatEntry[]>([])
   const [openActions, setOpenActions] = useState<Record<number, boolean>>({})
   const [specCopied, setSpecCopied] = useState(false)
 
@@ -260,11 +230,17 @@ export default function Ai3dStudio({
   const [dimH, setDimH] = useState<number>(775)
   const [origDims, setOrigDims] = useState<{ w: number; d: number; h: number }>({ w: 3000, d: 1200, h: 775 })
   const [lockRatio, setLockRatio] = useState(false)
+<<<<<<< HEAD
   const [exposure, setExposure] = useState<number>(DEFAULT_EXPOSURE)
+=======
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   const [wireframe, setWireframe] = useState(false)
   const [autoRotate, setAutoRotate] = useState(false)
   const [showGrid, setShowGrid] = useState(true)
+  const [boxSelectMode, setBoxSelectMode] = useState(false)
   const [savedNotice, setSavedNotice] = useState("")
+  const [leftOpen, setLeftOpen] = useState(true)
+  const [rightOpen, setRightOpen] = useState(true)
 
   const activeItem = useMemo(() => items.find((x) => x.id === activeId) || null, [items, activeId])
   const primaryPartIdx = selectedPartIndices.length > 0 ? selectedPartIndices[0] : null
@@ -299,7 +275,6 @@ export default function Ai3dStudio({
       .then((r) => (r.ok ? r.json() : null))
       .then((d: ServerConfig | null) => {
         if (!d) return
-        setServerCfg(d)
         if (d.defaultProvider && d.defaultProvider !== "demo") setProvider(d.defaultProvider)
       })
       .catch(() => { })
@@ -311,13 +286,17 @@ export default function Ai3dStudio({
     if (!el) return
     const v = new GlbViewer(el, {
       onPartSelect: (idx) => {
-        setPartChatErr("")
         if (idx == null) {
           setSelectedPartIndices([])
         } else {
+          setRightOpen(true)
           // Klik 2x di 3D menambah/membatalkan komponen ke daftar pilihan (bisa 1 atau lebih)
           setSelectedPartIndices((prev) => (prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx]))
         }
+      },
+      onBoxSelect: (indices) => {
+        setSelectedPartIndices(indices)
+        if (indices.length > 0) setRightOpen(true)
       },
       onActionToggle: (idx, isOpen) => {
         setOpenActions((prev) => ({ ...prev, [idx]: isOpen }))
@@ -400,8 +379,25 @@ export default function Ai3dStudio({
   useEffect(() => { viewerRef.current?.setWireframe(wireframe) }, [wireframe])
   useEffect(() => { viewerRef.current?.setAutoRotate(autoRotate) }, [autoRotate])
   useEffect(() => { viewerRef.current?.setGrid(showGrid) }, [showGrid])
-  useEffect(() => { viewerRef.current?.setExposure(exposure) }, [exposure])
+  useEffect(() => { viewerRef.current?.setBoxSelectMode(boxSelectMode) }, [boxSelectMode])
   useEffect(() => { viewerRef.current?.setDimensions(dimW, dimD, dimH) }, [dimW, dimD, dimH])
+
+  // Smart Center: geser pusat kamera 3D otomatis ke ruang kosong di antara panel kiri & kanan
+  useEffect(() => {
+    const syncInsets = () => {
+      const isDesktop = window.innerWidth >= 1024
+      if (!isDesktop) {
+        viewerRef.current?.setViewportInsets(0, 0)
+        return
+      }
+      const leftPx = leftOpen ? 440 : 84
+      const rightPx = rightOpen ? 330 : 16
+      viewerRef.current?.setViewportInsets(leftPx, rightPx)
+    }
+    syncInsets()
+    window.addEventListener("resize", syncInsets)
+    return () => window.removeEventListener("resize", syncInsets)
+  }, [leftOpen, rightOpen])
 
   // Sinkronkan highlight pilihan & daftar aksi interaktif ke GlbViewer
   useEffect(() => {
@@ -438,7 +434,6 @@ export default function Ai3dStudio({
     if (!v) return
     setError("")
     setSelectedPartIndices([])
-    setPartChatErr("")
     try {
       const st = item.blob ? await v.loadBlob(item.blob) : item.modelUrl ? await v.loadUrl(item.modelUrl) : null
       if (st) {
@@ -512,12 +507,20 @@ export default function Ai3dStudio({
       return
     }
 
+    const isPartEdit = !attachedImg && !!activeItem?.spec && selectedPartIndices.length > 0 && trimmedPrompt.length > 0
+    const targetLabel = isPartEdit
+      ? (selectedPartIndices.length === 1
+          ? (activeItem.spec!.parts[selectedPartIndices[0]]?.label || `Komponen #${selectedPartIndices[0] + 1}`)
+          : `${selectedPartIndices.length} Komponen`)
+      : undefined
+
     const nowTime = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
     const userMsg: RoomChatMsg = {
       id: "u-" + Date.now().toString(36),
       role: "user",
       text: trimmedPrompt || (attachedImg ? "Buatkan model 3D sesuai foto referensi ini." : "Buat demo furnitur 3D."),
       image: attachedImg || undefined,
+      targetLabel,
       time: nowTime,
     }
     const nextHistory = [...chatMsgs, userMsg]
@@ -526,10 +529,54 @@ export default function Ai3dStudio({
     setRefImage("")
 
     setBusy(true)
-    setProgress(8)
-    setStageText(provider === "demo" ? "Menganalisis warna & membentuk mesh 3D..." : `Menghubungi ${PROVIDER_META[provider].name}...`)
+    setProgress(isPartEdit ? 25 : 8)
+    setStageText(
+      isPartEdit
+        ? `Mengubah ${targetLabel}...`
+        : provider === "demo"
+          ? "Menganalisis warna & membentuk mesh 3D..."
+          : `Menghubungi ${PROVIDER_META[provider].name}...`
+    )
 
     try {
+      // Jika ada komponen terpilih (klik 2x) dan tidak melampirkan foto baru → ubah HANYA komponen terpilih
+      if (isPartEdit && activeItem?.spec) {
+        const res = await fetch("/api/3d/edit-part", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            spec: activeItem.spec,
+            partIndices: selectedPartIndices,
+            instruction: trimmedPrompt,
+            history: chatMsgs.slice(-6).map((h) => ({ part: h.targetLabel || "Model", prompt: h.role === "user" ? h.text : "", reply: h.role === "assistant" ? h.text : "" })),
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        const hasChanges = (Array.isArray(data.updates) && data.updates.length > 0)
+          || (Array.isArray(data.addParts) && data.addParts.length > 0)
+          || (Array.isArray(data.deleteIndices) && data.deleteIndices.length > 0)
+        if (!res.ok || !hasChanges) {
+          throw new Error(data.error || `Gagal mengubah komponen (${res.status})`)
+        }
+        setProgress(85)
+        setStageText("Memperbarui komponen di 3D...")
+        const updated = await applyPartUpdates(data.updates || [], data.addParts || [], data.deleteIndices || [], true)
+        const doneTime = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
+        setChatMsgs((prev) => [...prev, {
+          id: "a-" + Date.now().toString(36),
+          role: "assistant",
+          text: data.reply || "Komponen berhasil diperbarui.",
+          targetLabel,
+          itemId: updated?.id,
+          itemLabel: updated?.label,
+          partsCount: updated?.spec?.parts.length,
+          time: doneTime,
+        }])
+        setProgress(100)
+        setStageText("Selesai")
+        return
+      }
+
       if (provider === "demo") {
         await new Promise((r) => setTimeout(r, 250))
         setProgress(45)
@@ -563,7 +610,6 @@ export default function Ai3dStudio({
       }
 
       // Panggil API backend /api/3d/generate (bawa currentSpec & chatHistory agar revisi teks nyambung!)
-      const key = provider === "vision" ? "" : apiKeys[provider]
       const res = await fetch("/api/3d/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -574,7 +620,6 @@ export default function Ai3dStudio({
           image: attachedImg || undefined,
           currentSpec: !attachedImg && activeItem?.spec ? activeItem.spec : undefined,
           chatHistory: nextHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),
-          apiKey: key || undefined,
         }),
       })
       const startData = await res.json().catch(() => ({}))
@@ -683,9 +728,10 @@ export default function Ai3dStudio({
   const applyPartUpdates = async (
     updates: { index: number; part: Vision3dPart }[],
     addParts: Vision3dPart[] = [],
-    deleteIndices: number[] = []
-  ) => {
-    if (!activeItem?.spec || !viewerRef.current) return
+    deleteIndices: number[] = [],
+    asNewVersion = false
+  ): Promise<GeneratedItem | null> => {
+    if (!activeItem?.spec || !viewerRef.current) return null
     const delSet = new Set(deleteIndices)
     let nextParts = activeItem.spec.parts.map((p) => ({ ...p }))
     for (const u of updates) {
@@ -698,7 +744,7 @@ export default function Ai3dStudio({
     if (addParts.length > 0) {
       nextParts = [...nextParts, ...addParts.map((p) => ({ ...p, isAdded: true }))]
     }
-    if (!nextParts.length) return
+    if (!nextParts.length) return null
     const nextSelected = firstAddedIdx != null
       ? [firstAddedIdx]
       : selectedPartIndices.filter((idx) => !delSet.has(idx) && idx < nextParts.length)
@@ -710,43 +756,21 @@ export default function Ai3dStudio({
     })
     setStats(st)
     setSelectedPartIndices(nextSelected)
-    setItems((prev) => prev.map((it) => (it.id === activeItem.id ? { ...it, spec: nextSpec, blob: nextBlob } : it)))
-  }
-
-  const handlePartChatSend = async () => {
-    if (!activeItem?.spec || selectedPartIndices.length === 0 || !partChatInput.trim() || partChatBusy) return
-    const instruction = partChatInput.trim()
-    const partLabel = selectedPartIndices.length === 1
-      ? (activeItem.spec.parts[selectedPartIndices[0]]?.label || `Komponen #${selectedPartIndices[0] + 1}`)
-      : `${selectedPartIndices.length} Komponen`
-    setPartChatBusy(true)
-    setPartChatErr("")
-    try {
-      const res = await fetch("/api/3d/edit-part", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          spec: activeItem.spec,
-          partIndices: selectedPartIndices,
-          instruction,
-          history: partChatLog.slice(0, 6).map((h) => ({ part: h.partLabel, prompt: h.prompt, reply: h.reply })),
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      const hasChanges = (Array.isArray(data.updates) && data.updates.length > 0)
-        || (Array.isArray(data.addParts) && data.addParts.length > 0)
-        || (Array.isArray(data.deleteIndices) && data.deleteIndices.length > 0)
-      if (!res.ok || !hasChanges) {
-        throw new Error(data.error || `Gagal mengubah komponen (${res.status})`)
+    if (asNewVersion) {
+      const verItem: GeneratedItem = {
+        ...activeItem,
+        id: "edit-" + Date.now().toString(36),
+        spec: nextSpec,
+        blob: nextBlob,
+        createdAt: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
       }
-      await applyPartUpdates(data.updates || [], data.addParts || [], data.deleteIndices || [])
-      setPartChatLog((prev) => [{ id: Date.now().toString(36), partLabel, prompt: instruction, reply: data.reply || "Komponen diperbarui." }, ...prev].slice(0, 12))
-      setPartChatInput("")
-    } catch (e: any) {
-      setPartChatErr(String(e?.message || e))
-    } finally {
-      setPartChatBusy(false)
+      setItems((prev) => [verItem, ...prev])
+      setActiveId(verItem.id)
+      return verItem
     }
+    const updatedItem: GeneratedItem = { ...activeItem, spec: nextSpec, blob: nextBlob }
+    setItems((prev) => prev.map((it) => (it.id === activeItem.id ? updatedItem : it)))
+    return updatedItem
   }
 
   const handleQuickPartPatch = async (patch: Partial<Vision3dPart>) => {
@@ -800,10 +824,12 @@ export default function Ai3dStudio({
   }
 
   const handleSaveProject = () => {
+    const snap = viewerRef.current?.captureThumbnail()
     const saved = saveProject({
       id: pid,
       name: name.trim() || "Desain AI 3D",
       template: activeItem ? `AI 3D (${activeItem.provider})` : "AI 3D",
+      ...(snap ? { thumb: snap } : {}),
       design: {
         ai3d: {
           name: name.trim() || "Desain AI 3D",
@@ -819,12 +845,10 @@ export default function Ai3dStudio({
       },
     })
     setPid(saved.id)
-    setSavedNotice("Tersimpan")
+    setSavedNotice("SAVED")
     setTimeout(() => setSavedNotice(""), 2000)
     if (isNew) go(`/proyek/${saved.id}`)
   }
-
-  const providerReady = provider === "demo" || (provider === "vision" ? serverCfg.configured.vision : (serverCfg.configured[provider] || !!apiKeys[provider]))
 
   return (
     <TooltipProvider>
@@ -872,113 +896,59 @@ export default function Ai3dStudio({
           </div>
         )}
 
-        {/* Pill dimensi & info di atas tengah */}
+        {/* Pill dimensi di atas tengah */}
         {dimsMm && (
-          <div className={cn(floating, "pointer-events-none absolute top-4 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-3 px-3.5 py-1.5 text-xs font-medium lg:flex")}>
+          <div className={cn(floating, "pointer-events-none absolute top-4 left-1/2 z-10 hidden -translate-x-1/2 items-center px-3.5 py-1.5 text-xs font-medium lg:flex")}>
             <span>{dimsMm.w.toLocaleString("id-ID")} × {dimsMm.d.toLocaleString("id-ID")} × {dimsMm.h.toLocaleString("id-ID")} mm</span>
-            <span className="text-muted-foreground">·</span>
-            <span className="text-muted-foreground">{stats?.triangles.toLocaleString("id-ID")} segitiga</span>
-            {activeItem && (
-              <>
-                <span className="text-muted-foreground">·</span>
-                <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
-                  {activeItem.provider === "local" ? "GLB Lokal" : PROVIDER_META[activeItem.provider].name}
-                </Badge>
-              </>
-            )}
           </div>
         )}
 
-        {/* Panel Kiri: Ruang Chat Terpadu (Foto + Teks ke 3D + Riwayat Chat) */}
-        <aside
-          className={cn(floating, "absolute top-4 bottom-16 left-4 z-20 flex w-[340px] flex-col overflow-hidden lg:bottom-4 lg:left-[84px]")}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => { e.preventDefault(); handleImageFile(e.dataTransfer.files?.[0]) }}
-        >
-          {/* Header + Pilih Mesin */}
-          <div className="space-y-2 border-b px-3.5 py-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="grid size-7 place-items-center rounded-lg bg-brand text-brand-foreground">
-                  <Sparkles className="size-4" />
+        {/* Input file tersembunyi (selalu aktif walau panel chat sedang di-hide) */}
+        <input
+          ref={glbInputRef}
+          type="file"
+          accept=".glb,.gltf"
+          className="hidden"
+          onChange={(e) => { handleLocalGlb(e.target.files?.[0]); e.target.value = "" }}
+        />
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => { setLeftOpen(true); handleImageFile(e.target.files?.[0]); e.target.value = "" }}
+        />
+
+        {/* Panel Kiri: Ruang Chat Terpadu (bisa di-hide jadi pill kecil di kiri atas) */}
+        {leftOpen ? (
+          <aside
+            className={cn(floating, "absolute top-4 bottom-16 left-4 z-20 flex w-[340px] flex-col overflow-hidden lg:bottom-4 lg:left-[84px]")}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); handleImageFile(e.dataTransfer.files?.[0]) }}
+          >
+            {/* Header */}
+            <div className="border-b px-3.5 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="grid size-7 place-items-center rounded-lg bg-brand text-brand-foreground">
+                    <Sparkles className="size-4" />
+                  </div>
+                  <div>
+                    <h1 className="text-sm font-semibold leading-tight">Chat AI 3D</h1>
+                    <p className="text-[11px] text-muted-foreground">Foto & Teks dalam 1 ruang chat</p>
+                  </div>
                 </div>
-                <div>
-                  <h1 className="text-sm font-semibold leading-tight">Chat AI 3D</h1>
-                  <p className="text-[11px] text-muted-foreground">Foto & Teks dalam 1 ruang chat</p>
+
+                <div className="flex items-center gap-0.5">
+                  <Button size="icon" variant="ghost" className="size-7" title="Buka file .GLB lokal" onClick={() => glbInputRef.current?.click()}>
+                    <FolderOpen className="size-3.5" />
+                  </Button>
+                  <Button size="icon" variant="ghost" className="size-7" title="Sembunyikan panel Chat AI" onClick={() => setLeftOpen(false)}>
+                    <PanelLeftClose className="size-3.5" />
+                  </Button>
                 </div>
               </div>
-
-              <div className="flex items-center gap-0.5">
-                <input
-                  ref={glbInputRef}
-                  type="file"
-                  accept=".glb,.gltf"
-                  className="hidden"
-                  onChange={(e) => { handleLocalGlb(e.target.files?.[0]); e.target.value = "" }}
-                />
-                <Button size="icon" variant="ghost" className="size-7" title="Buka file .GLB lokal" onClick={() => glbInputRef.current?.click()}>
-                  <FolderOpen className="size-3.5" />
-                </Button>
-                <Dialog open={keyDialogOpen} onOpenChange={setKeyDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button size="icon" variant="ghost" className="size-7" title="Pengaturan API Key AI 3D">
-                      <KeyRound className="size-3.5" />
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                      <DialogTitle>Pengaturan API Key AI 3D</DialogTitle>
-                      <DialogDescription>
-                        Key yang diisi di sini hanya disimpan sementara di tab browser (sessionStorage) dan tidak pernah disimpan ke disk. Kamu juga bisa menyetelnya lewat environment server (<code>FAL_KEY</code>, <code>MESHY_API_KEY</code>, atau <code>TRIPO_API_KEY</code>).
-                      </DialogDescription>
-                    </DialogHeader>
-                    <div className="space-y-4 pt-2">
-                      {(["fal", "meshy", "tripo"] as const).map((p) => (
-                        <div key={p} className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <Label htmlFor={`key-${p}`}>{PROVIDER_META[p].name}</Label>
-                            {serverCfg.configured[p] && <Badge variant="secondary" className="text-[10px]">Aktif di Server</Badge>}
-                          </div>
-                          <Input
-                            id={`key-${p}`}
-                            type="password"
-                            placeholder={`Tempel ${PROVIDER_META[p].envVar}...`}
-                            value={apiKeys[p]}
-                            onChange={(e) => {
-                              const val = e.target.value
-                              setApiKeys((prev) => ({ ...prev, [p]: val }))
-                              writeSessionKey(p, val)
-                            }}
-                          />
-                        </div>
-                      ))}
-                      <div className="flex justify-end">
-                        <Button size="sm" onClick={() => setKeyDialogOpen(false)}>Selesai</Button>
-                      </div>
-                    </div>
-                  </DialogContent>
-                </Dialog>
-              </div>
             </div>
-
-            <div className="flex items-center gap-1.5">
-              <Select value={provider} onValueChange={(v) => setProvider(v as ProviderId)}>
-                <SelectTrigger className="h-7 flex-1 text-[11px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(Object.keys(PROVIDER_META) as ProviderId[]).map((id) => (
-                    <SelectItem key={id} value={id} className="text-xs">
-                      {PROVIDER_META[id].name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Badge variant={providerReady ? "secondary" : "outline"} className="h-6 shrink-0 px-1.5 text-[10px]">
-                {provider === "demo" ? "Demo" : providerReady ? "Siap" : "No Key"}
-              </Badge>
-            </div>
-          </div>
 
           {/* Riwayat Chat */}
           <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
@@ -1008,6 +978,14 @@ export default function Ai3dStudio({
                             : "rounded-bl-sm bg-muted/70 text-foreground"
                       )}
                     >
+                      {m.targetLabel && (
+                        <div className={cn(
+                          "mb-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                          m.role === "user" ? "bg-white/15 text-white" : "bg-selection/12 text-selection"
+                        )}>
+                          <span>🎯 {m.targetLabel}</span>
+                        </div>
+                      )}
                       {m.image && (
                         <img
                           src={m.image}
@@ -1058,15 +1036,40 @@ export default function Ai3dStudio({
             <div ref={chatEndRef} />
           </div>
 
-          {/* Composer Terpadu (Foto + Teks) */}
+          {/* Composer Terpadu (Foto + Teks + Edit Komponen Terpilih) */}
           <div className="space-y-2 border-t bg-background/60 p-3">
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => { handleImageFile(e.target.files?.[0]); e.target.value = "" }}
-            />
+            {selectedPartsList.length > 0 && !refImage && (
+              <div className="flex items-start justify-between gap-1.5 rounded-xl border border-selection/35 bg-selection/8 px-2.5 py-1.5 text-[11px]">
+                <div className="min-w-0 flex-1">
+                  <span className="block font-semibold text-selection">
+                    🎯 Target chat: {selectedPartsList.length === 1 ? selectedPartsList[0].part.label : `${selectedPartsList.length} komponen terpilih`}
+                  </span>
+                  {selectedPartsList.length > 1 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {selectedPartsList.map(({ idx, part }) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setSelectedPartIndices((prev) => prev.filter((x) => x !== idx))}
+                          className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 text-[10px] hover:bg-muted"
+                        >
+                          <span className="max-w-[96px] truncate">{part.label}</span>
+                          <X className="size-2.5 opacity-60" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPartIndices([])}
+                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  title="Batal pilih komponen (chat ke seluruh furnitur)"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            )}
 
             {refImage && (
               <div className="relative inline-block overflow-hidden rounded-xl border bg-muted/30">
@@ -1088,12 +1091,6 @@ export default function Ai3dStudio({
               </div>
             )}
 
-            {!providerReady && (
-              <Button variant="outline" size="sm" className="h-7 w-full text-[11px]" onClick={() => setKeyDialogOpen(true)}>
-                <KeyRound className="mr-1.5 size-3" /> Masukkan API Key {PROVIDER_META[provider].name}
-              </Button>
-            )}
-
             <div className="flex items-end gap-1.5 rounded-xl border bg-background p-1.5 focus-within:ring-2 focus-within:ring-ring/40">
               <Button
                 type="button"
@@ -1110,7 +1107,13 @@ export default function Ai3dStudio({
                 id="ai3d-prompt"
                 rows={2}
                 className="min-h-[36px] max-h-28 flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-xs shadow-none focus-visible:ring-0"
-                placeholder={activeItem?.spec ? "Tulis revisi (mis. sekatannya dibuat simetris) atau lampirkan foto baru..." : "Tulis deskripsi furnitur atau lampirkan foto..."}
+                placeholder={
+                  selectedPartsList.length > 0 && !refImage
+                    ? `Ubah ${selectedPartsList.length === 1 ? `"${selectedPartsList[0].part.label}"` : `${selectedPartsList.length} komponen terpilih`} (mis. ganti warna, tambah lubang)...`
+                    : activeItem?.spec
+                      ? "Tulis revisi seluruh furnitur atau klik 2× komponen..."
+                      : "Tulis deskripsi furnitur atau lampirkan foto..."
+                }
                 value={prompt}
                 disabled={busy}
                 onChange={(e) => setPrompt(e.target.value)}
@@ -1133,20 +1136,50 @@ export default function Ai3dStudio({
               </Button>
             </div>
           </div>
-        </aside>
+          </aside>
+        ) : (
+          <div className={cn(floating, "absolute top-4 left-4 z-20 flex items-center gap-1 p-1.5 lg:left-[84px]")}>
+            <Button size="sm" variant="ghost" className="h-8 gap-2 px-2.5 text-xs font-semibold" onClick={() => setLeftOpen(true)}>
+              <span className="grid size-5 place-items-center rounded-md bg-brand text-brand-foreground">
+                <Sparkles className="size-3" />
+              </span>
+              Chat AI 3D
+              {selectedPartsList.length > 0 ? (
+                <Badge className="h-4 bg-selection px-1.5 text-[10px] text-white">{selectedPartsList.length} dipilih</Badge>
+              ) : chatMsgs.length > 0 ? (
+                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{chatMsgs.length}</Badge>
+              ) : null}
+            </Button>
+            <Button size="icon" variant="ghost" className="size-8" title="Buka file .GLB lokal" onClick={() => glbInputRef.current?.click()}>
+              <FolderOpen className="size-3.5" />
+            </Button>
+          </div>
+        )}
 
         {/* Toolbar Kamera di bawah tengah */}
         <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 flex-col items-center gap-1.5 lg:flex">
           {activeItem?.spec && (
             <div className="rounded-full bg-background/80 px-3 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur">
-              {interactiveCount > 0
-                ? "Klik komponen interaktif (⚡) untuk buka/tutup · Klik 2× komponen untuk edit"
-                : "Klik 2× pada komponen di 3D untuk mengedit atau tambah aksi interaktif"}
+              {boxSelectMode
+                ? "Mode Pilih Area aktif: klik & seret untuk nge-block beberapa komponen sekaligus"
+                : interactiveCount > 0
+                  ? "Klik komponen ⚡ untuk buka/tutup · Klik 2× atau Shift+Drag untuk pilih komponen"
+                  : "Klik 2× atau Shift+Drag (atau klik Pilih Area) untuk pilih komponen"}
             </div>
           )}
           <div className={cn(floating, "pointer-events-auto flex items-center gap-1 p-1.5")}>
+            <Button
+              size="sm"
+              variant={boxSelectMode ? "default" : "ghost"}
+              className="h-7 px-2.5 text-xs"
+              title="Mode Pilih Area: seret kotak untuk nge-block beberapa komponen (atau tahan Shift+Drag)"
+              onClick={() => setBoxSelectMode((x) => !x)}
+            >
+              <BoxSelect className="mr-1 size-3.5" /> Pilih Area
+            </Button>
+            <Separator orientation="vertical" className="mx-1 h-4" />
             {([
-              ["persp", "3D"],
+              ["persp", "Reset View"],
               ["front", "Depan"],
               ["side", "Samping"],
               ["top", "Atas"],
@@ -1181,19 +1214,36 @@ export default function Ai3dStudio({
           </div>
         </div>
 
-        {/* Panel Kanan: Edit Komponen Terpilih, Ukuran, Tampilan & Ekspor */}
-        <aside className={cn(floating, "absolute top-4 right-4 bottom-4 z-20 hidden w-[310px] flex-col overflow-hidden xl:flex")}>
-          <div className="border-b px-4 py-3">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="h-8 border-transparent px-1.5 text-sm font-semibold hover:border-border focus-visible:border-ring"
-              aria-label="Nama proyek"
-            />
-            <p className="px-1.5 text-[11px] text-muted-foreground">AI 3D Studio · Mesh .GLB</p>
-          </div>
+        {/* Floating Top-Right Bar: Nama Proyek, Simpan, Unduh .GLB, & Hide/Show Sidebar */}
+        <div className={cn(floating, "absolute top-4 right-4 z-30 hidden items-center gap-1.5 p-1.5 lg:flex")}>
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="h-8 w-44 border-transparent px-2 text-xs font-semibold hover:border-border focus-visible:border-ring"
+            aria-label="Nama proyek"
+          />
+          <Separator orientation="vertical" className="h-4" />
+          <Button size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={handleSaveProject}>
+            <Save className="mr-1.5 size-3.5" /> {savedNotice || "SAVE"}
+          </Button>
+          <Button size="sm" className="h-8 px-2.5 text-xs" disabled={!activeItem} onClick={handleDownloadGlb}>
+            <Download className="mr-1.5 size-3.5" /> .GLB
+          </Button>
+          <Button
+            size="icon"
+            variant={rightOpen ? "secondary" : "ghost"}
+            className="size-8"
+            title={rightOpen ? "Sembunyikan panel kanan" : "Tampilkan panel kanan"}
+            onClick={() => setRightOpen((o) => !o)}
+          >
+            {rightOpen ? <PanelRightClose className="size-4" /> : <PanelRightOpen className="size-4" />}
+          </Button>
+        </div>
 
-          <div className="flex-1 space-y-5 overflow-y-auto p-4">
+        {/* Panel Kanan (bisa di-hide/show, otomatis terbuka saat klik 2x komponen) */}
+        {rightOpen && (
+          <aside className={cn(floating, "absolute top-[64px] right-4 bottom-4 z-20 hidden w-[310px] flex-col overflow-hidden lg:flex")}>
+            <div className="flex-1 space-y-5 overflow-y-auto p-4">
             {/* Panel Edit Komponen Terpilih (1 atau lebih komponen lewat klik 2x) */}
             {selectedPart && primaryPartIdx != null && (
               <>
@@ -1372,29 +1422,6 @@ export default function Ai3dStudio({
                     )
                   })()}
 
-                  {/* Chat khusus komponen terpilih */}
-                  <div className="space-y-1.5">
-                    <Label htmlFor="part-chat" className="flex items-center gap-1.5 text-[11px] font-medium">
-                      <MessageSquare className="size-3 text-selection" />
-                      {selectedPartsList.length === 1 ? "Ubah komponen ini via Chat AI" : `Ubah ${selectedPartsList.length} komponen via Chat AI`}
-                    </Label>
-                    <div className="flex gap-1.5">
-                      <Input
-                        id="part-chat"
-                        className="h-8 bg-background text-xs"
-                        placeholder="Mis: ganti warna emas, tebalkan 2x..."
-                        value={partChatInput}
-                        disabled={partChatBusy}
-                        onChange={(e) => setPartChatInput(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handlePartChatSend() } }}
-                      />
-                      <Button size="icon" className="size-8 shrink-0" disabled={partChatBusy || !partChatInput.trim()} onClick={handlePartChatSend}>
-                        {partChatBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
-                      </Button>
-                    </div>
-                    {partChatErr && <p className="text-[11px] text-danger">{partChatErr}</p>}
-                  </div>
-
                   {/* Edit cepat warna, bahan & bentuk untuk komponen ini */}
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <div className="space-y-1">
@@ -1438,10 +1465,16 @@ export default function Ai3dStudio({
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="rounded_box" className="text-xs">Kotak Halus</SelectItem>
+<<<<<<< HEAD
                           <SelectItem value="cushion" className="text-xs">Bantal Empuk</SelectItem>
                           <SelectItem value="curved_arm" className="text-xs">Lengan Melengkung</SelectItem>
                           <SelectItem value="tufted_back" className="text-xs">Sandaran Berkancing</SelectItem>
                           <SelectItem value="splayed_leg" className="text-xs">Kaki Miring</SelectItem>
+=======
+                          <SelectItem value="cushion" className="text-xs">Bantal Dudukan/Sandaran</SelectItem>
+                          <SelectItem value="pillow" className="text-xs">Bantal Dekorasi</SelectItem>
+                          <SelectItem value="arc" className="text-xs">Lengkungan Sudut (Curve)</SelectItem>
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
                           <SelectItem value="box" className="text-xs">Kotak Tegas</SelectItem>
                           <SelectItem value="cylinder" className="text-xs">Silinder / Bulat</SelectItem>
                           <SelectItem value="sphere" className="text-xs">Bola / Oval</SelectItem>
@@ -1533,17 +1566,6 @@ export default function Ai3dStudio({
                       </div>
                     </div>
                   )}
-
-                  {partChatLog.length > 0 && (
-                    <div className="max-h-28 space-y-1.5 overflow-y-auto border-t pt-2">
-                      {partChatLog.slice(0, 3).map((entry) => (
-                        <div key={entry.id} className="rounded-lg bg-background/80 px-2 py-1.5 text-[11px]">
-                          <p className="font-medium text-foreground">“{entry.prompt}”</p>
-                          <p className="text-muted-foreground">{entry.reply}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
                 <Separator />
               </>
@@ -1616,32 +1638,6 @@ export default function Ai3dStudio({
               )}
             </div>
 
-            <Separator />
-
-            {/* Pencahayaan & Tampilan */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <Label className="flex items-center gap-1.5 text-xs font-semibold">
-                  <Sun className="size-3.5" /> Pencahayaan Studio
-                </Label>
-                <span className="text-xs tabular-nums text-muted-foreground">{exposure.toFixed(2)}</span>
-              </div>
-              <Slider min={0.5} max={2.0} step={0.05} value={[exposure]} onValueChange={([v]) => setExposure(v)} />
-
-              <div className="flex items-center justify-between pt-1">
-                <Label htmlFor="sw-rot" className="text-xs">Putar otomatis</Label>
-                <Switch id="sw-rot" checked={autoRotate} onCheckedChange={setAutoRotate} />
-              </div>
-              <div className="flex items-center justify-between">
-                <Label htmlFor="sw-wire" className="text-xs">Mode wireframe</Label>
-                <Switch id="sw-wire" checked={wireframe} onCheckedChange={setWireframe} />
-              </div>
-              <div className="flex items-center justify-between">
-                <Label htmlFor="sw-grid" className="text-xs">Tampilkan grid lantai</Label>
-                <Switch id="sw-grid" checked={showGrid} onCheckedChange={setShowGrid} />
-              </div>
-            </div>
-
             {/* Daftar Semua Komponen (memudahkan memilih komponen baru/kecil) */}
             {activeItem?.spec && activeItem.spec.parts.length > 0 && (
               <>
@@ -1661,10 +1657,8 @@ export default function Ai3dStudio({
                           type="button"
                           onClick={() => {
                             setSelectedPartIndices([idx])
-                            setPartChatErr("")
                           }}
                           onDoubleClick={() => {
-                            setPartChatErr("")
                             setSelectedPartIndices((prev) => (prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx]))
                           }}
                           className={cn(
@@ -1701,16 +1695,8 @@ export default function Ai3dStudio({
               </>
             )}
           </div>
-
-          <div className="space-y-2 border-t p-4">
-            <Button className="w-full" disabled={!activeItem} onClick={handleDownloadGlb}>
-              <Download className="mr-1.5 size-4" /> Unduh Model .GLB
-            </Button>
-            <Button variant="outline" className="w-full" onClick={handleSaveProject}>
-              <Save className="mr-1.5 size-4" /> {savedNotice || "Simpan ke Proyek"}
-            </Button>
-          </div>
-        </aside>
+          </aside>
+        )}
       </div>
     </TooltipProvider>
   )

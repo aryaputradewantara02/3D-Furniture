@@ -206,17 +206,21 @@ function exportPoll(res, id) {
   if (j.status !== 'done' && fs.existsSync(pf)) { try { partial = JSON.parse(fs.readFileSync(pf, 'utf8')) } catch { /* sedang ditulis */ } }
   json(res, 200, { status: j.status, result: j.result ?? partial, error: j.error, waited: j.started ? Date.now() - j.started : 0 })
 }
-const EXP_TYPES = { '.svg': 'image/svg+xml', '.png': 'image/png', '.pdf': 'application/pdf', '.csv': 'text/csv; charset=utf-8',
-  '.dxf': 'application/dxf', '.dwg': 'application/acad', '.step': 'application/step', '.glb': 'model/gltf-binary', '.json': 'application/json' }
+const EXP_TYPES = {
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.pdf': 'application/pdf', '.csv': 'text/csv; charset=utf-8',
+  '.dxf': 'application/dxf', '.dwg': 'application/acad', '.step': 'application/step', '.glb': 'model/gltf-binary', '.json': 'application/json'
+}
 function exportFile(req, res, id, rel) {
   const file = path.join(EXPORTS, id, path.normalize(rel))
   if (!file.startsWith(path.join(EXPORTS, id) + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return json(res, 404, { error: 'File tidak ada.' })
   const ext = path.extname(file).toLowerCase()
   const inline = ['.svg', '.png', '.pdf', '.json'].includes(ext) && !new URL(req.url, 'http://x').searchParams.has('download')
   const body = fs.readFileSync(file)
-  res.writeHead(200, { 'content-type': EXP_TYPES[ext] || 'application/octet-stream', 'content-length': body.length, 'cache-control': 'private, max-age=3600',
+  res.writeHead(200, {
+    'content-type': EXP_TYPES[ext] || 'application/octet-stream', 'content-length': body.length, 'cache-control': 'private, max-age=3600',
     'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${path.basename(file)}"`, 'x-content-type-options': 'nosniff',
-    ...(ext === '.svg' ? { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } : {}) })
+    ...(ext === '.svg' ? { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } : {})
+  })
   res.end(body)
 }
 
@@ -492,18 +496,30 @@ SKEMA:
   "camera": { "yaw": 0, "pitch": 10 },
   "parts": [
     {
+      "label": "Nama bagian unik & jelas",
+      "shape": "cushion | pillow | rounded_box | box | path_wall | arc | cylinder | sphere | cone",
+      "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
+      "pos": [x_meter, y_meter, z_meter],
+      "rot": [rx_radian, ry_radian, rz_radian],
+      "radius": 0.04,
+      "cornerRadius": 0.35,
+      "thickness": 0.22,
+      "points": [[-1.45, 0.80], [-1.45, -0.75], [1.45, -0.75], [1.45, 0.80]],
+      "roundCaps": true,
+      "color": "#rrggbb",
+      "material": "fabric | leather | wood | metal | glass | marble | plastic",
+      "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }
       ${PART_SCHEMA}
     }
   ]
 }
 (Properti "action" OPSIONAL — isi hanya untuk bagian bergerak.)
-("camera" = sudut pengambilan foto referensi dalam derajat. yaw 0 = tepat dari depan, positif = kamera di sisi kanan (+X) furnitur, negatif = sisi kiri. pitch 0 = sejajar furnitur, positif = dilihat dari atas. Tanpa foto, pakai nilai contoh.)
 
-ATURAN PRESISI GEOMETRI (WAJIB DIPATUHI):
+ATURAN PRESISI GEOMETRI & ESTETIKA DESAIN (WAJIB DIPATUHI):
 1. ORIENTASI STANDAR:
    - Sumbu X = Panjang (kiri -X ke kanan +X). Sisi terpanjang furnitur SELALU sejajar sumbu X.
    - Sumbu Y = Tinggi (lantai = 0, ke atas = +Y).
-   - Sumbu Z = Lebar/Dalam (belakang -Z ke depan +Z; bagian depan/wajah furnitur menghadap +Z).
+   - Sumbu Z = Lebar/Dalam (belakang -Z ke depan +Z; bagian depan menghadap +Z).
    - Pusat furnitur di X = 0, Z = 0.
 2. RUMUS POSISI TENGAH (ANTI MELAYANG & ANTI TEMBUS):
    - "pos" adalah TITIK TENGAH objek.
@@ -517,14 +533,12 @@ ATURAN PRESISI GEOMETRI (WAJIB DIPATUHI):
    - Jika ada foto referensi: amati tipe furnitur, proporsi, lekukan/bantal, jumlah dudukan, bentuk kaki, dan warna asli foto.
 4. DETAIL STRUKTUR & AKSI INTERAKTIF:
    - Gunakan 10–45 bagian terpisah dan rapi (jangan gabungkan bagian yang seharusnya terpisah).
-   - Sofa/kursi empuk: pisahkan alas/rangka, kaki, tiap bantal dudukan, tiap sandaran (rot.x sekitar -0.15), lengan, dan bantal dekorasi. Bentuknya ikuti aturan nomor 6.
+   - Sofa/kursi empuk: pisahkan alas/rangka, kaki, tiap bantal dudukan (shape "cushion", radius 0.06–0.09), tiap bantal sandaran (rot.x sekitar -0.15), lengan, dan bantal dekorasi.
    - Charging station / stop kontak meja yang bisa dibuka: untuk SETIAP unit, buat 2 bagian terpisah:
      (a) "Soket Charging N" (kotak/bingkai gelap #18181b sedikit masuk/rata permukaan meja + detail port abu-abu), dan
      (b) "Tutup Charging N" (panel tipis 8mm tepat di atasnya, warna #27272a, material "metal", dengan "action": { "type": "flip_open", "amount": 85 } agar saat diklik terbuka terlihat soket di bawahnya!).
    - Laci yang bisa ditarik: buat "Laci N" dengan "action": { "type": "slide_out", "amount": 0.28 }.
-   - Pintu lemari: buat "Pintu Kiri/Kanan" dengan "action": { "type": "hinge_left" / "hinge_right", "amount": 95 }.
-5. ${MATERIAL_RULES}
-6. ${SHAPE_RULES}`
+   - Pintu lemari: buat "Pintu Kiri/Kanan" dengan "action": { "type": "hinge_left" / "hinge_right", "amount": 95 }.`
 
 async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory }) {
   if (!AI.key) throw new Error('Gateway AI belum dikonfigurasi di server.')
@@ -551,24 +565,39 @@ async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory 
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), 210_000)
   try {
+    const extractText = (data) => {
+      const c = data?.choices?.[0]?.message?.content
+      if (typeof c === 'string') return c
+      if (Array.isArray(c)) return c.map((x) => (typeof x === 'string' ? x : x?.text || '')).join('')
+      return ''
+    }
+    const callModel = async (mdl) => {
+      const r = await fetch(AI.url, {
+        method: 'POST',
+        signal: ctl.signal,
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + AI.key },
+        body: JSON.stringify({
+          model: mdl,
+          messages: [
+            { role: 'system', content: VISION_3D_SYSTEM },
+            { role: 'user', content: userContent },
+          ],
+        }),
+      })
+      const d = await r.json().catch(() => null)
+      return { r, d, text: extractText(d) }
+    }
+
     job.progress = 42
     job.stage = isRefine ? `Memperbarui geometri 3D (${AI.model})...` : `Menyusun geometri 3D (${AI.model})...`
-    const r = await fetch(AI.url, {
-      method: 'POST',
-      signal: ctl.signal,
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + AI.key },
-      body: JSON.stringify({
-        model: AI.model,
-        temperature: 0.2,
-        messages: [
-          { role: 'system', content: VISION_3D_SYSTEM },
-          { role: 'user', content: userContent },
-        ],
-      }),
-    })
-    const d = await r.json().catch(() => null)
-    const text = d?.choices?.[0]?.message?.content || ''
-    if (!r.ok || !text) {
+    let { r, d, text } = await callModel(AI.model)
+    // Jika opus sesekali mengembalikan HTTP 200 kosong, otomatis fallback ke claude-sonnet-5 agar tidak gagal!
+    if ((!r.ok || !text.trim()) && AI.model === 'opus') {
+      console.warn('[ai3d] opus empty/error, retrying with claude-sonnet-5...')
+      job.stage = 'Mengulang dengan claude-sonnet-5...'
+        ; ({ r, d, text } = await callModel('claude-sonnet-5'))
+    }
+    if (!r.ok || !text.trim()) {
       throw new Error(d?.error?.message || `Gateway AI gagal merespons (${r.status})`)
     }
     job.progress = 85
@@ -576,9 +605,14 @@ async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory 
     const parsed = extractJsonObject(text)
     if (!parsed) throw new Error('AI tidak mengembalikan format JSON 3D yang valid.')
     if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) throw new Error('Spesifikasi 3D tidak memiliki bagian.')
+    const okShapes = new Set(['cushion', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone'])
+    const okMats = new Set(['fabric', 'leather', 'wood', 'metal', 'glass', 'marble', 'plastic'])
+    const okActions = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
+    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
+    const cleanAction = (a) => (a && okActions.has(a.type) ? { type: a.type, amount: clamp(a.amount, 0.02, 160, a.type === 'pop_up' ? 0.1 : a.type === 'slide_out' ? 0.28 : 80) } : undefined)
     const parts = parsed.parts.slice(0, 60).map((p, i) => ({
       label: String(p?.label || `Bagian ${i + 1}`).slice(0, 50),
-      shape: SHAPES.includes(p?.shape) ? p.shape : 'rounded_box',
+      shape: okShapes.has(p?.shape) ? p.shape : 'rounded_box',
       size: [
         clamp(p?.size?.[0], 0.01, 6, 0.5),
         clamp(p?.size?.[1], 0.01, 4, 0.5),
@@ -596,8 +630,7 @@ async function runVision3d(job, { mode, image, prompt, currentSpec, chatHistory 
       ],
       radius: clamp(p?.radius, 0.005, 0.25, p?.shape === 'cushion' ? 0.07 : 0.025),
       color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#8c857b',
-      material: cleanMaterial(p?.material, 'wood'),
-      ...(p?.shape === 'tufted_back' && cleanTufts(p.tufts) ? { tufts: cleanTufts(p.tufts) } : {}),
+      material: okMats.has(p?.material) ? p.material : 'wood',
       ...(cleanAction(p?.action) ? { action: cleanAction(p.action) } : {}),
     }))
     job.spec = {
@@ -815,20 +848,210 @@ function extractJsonObject(raw) {
   return null
 }
 
-const EDIT_PART_SYSTEM = `Kamu adalah Senior 3D CAD Furniture Engineer di InCAD. User telah memilih SATU ATAU BEBERAPA komponen tertentu ("selectedIndices") dengan klik 2x dan memberi instruksi perubahan. Kamu juga diberi "selectedItems" (berisi detail part & "bounds" koordinat batas persis minX/maxX/minY/maxY/minZ/maxZ tiap komponen terpilih dalam meter).
+function normalizePartRecord(p, orig, idx, { okShapes, okMats, clamp, cleanAction }) {
+  const shape = okShapes.has(p?.shape) ? p.shape : (orig?.shape || 'rounded_box')
+  const action = cleanAction(p?.action, orig?.action)
+  let size = [
+    clamp(p?.size?.[0], 0.004, 6, orig?.size?.[0] ?? 0.5),
+    clamp(p?.size?.[1], 0.002, 4, orig?.size?.[1] ?? 0.5),
+    clamp(p?.size?.[2], 0.004, 6, orig?.size?.[2] ?? 0.5),
+  ]
+  let pos = [
+    clamp(p?.pos?.[0], -5, 5, orig?.pos?.[0] ?? 0),
+    clamp(p?.pos?.[1], -1, 5, orig?.pos?.[1] ?? 0.25),
+    clamp(p?.pos?.[2], -5, 5, orig?.pos?.[2] ?? 0),
+  ]
+  let rot = [
+    clamp(p?.rot?.[0], -3.15, 3.15, orig?.rot?.[0] ?? 0),
+    clamp(p?.rot?.[1], -3.15, 3.15, orig?.rot?.[1] ?? 0),
+    clamp(p?.rot?.[2], -3.15, 3.15, orig?.rot?.[2] ?? 0),
+  ]
+  let points
+  let thickness
+  let cornerRadius
+  let roundCaps
+  if (shape === 'path_wall') {
+    const rawPts = Array.isArray(p?.points) && p.points.length >= 2 ? p.points : orig?.points
+    if (Array.isArray(rawPts) && rawPts.length >= 2) {
+      thickness = clamp(p?.thickness ?? orig?.thickness, 0.04, 1.8, 0.22)
+      cornerRadius = clamp(p?.cornerRadius ?? orig?.cornerRadius, 0.03, 2.0, 0.45)
+      roundCaps = p?.roundCaps !== undefined ? !!p.roundCaps : (orig?.roundCaps !== undefined ? orig.roundCaps : true)
+      const worldPts = rawPts.slice(0, 24).map((pt) => [clamp(pt?.[0], -5, 5, 0), clamp(pt?.[1], -5, 5, 0)])
+      // Hitung kotak batas otomatis dari koordinat points ± thickness/2 agar pos & size selalu 100% sinkron!
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+      for (const [wx, wz] of worldPts) {
+        if (wx < minX) minX = wx
+        if (wx > maxX) maxX = wx
+        if (wz < minZ) minZ = wz
+        if (wz > maxZ) maxZ = wz
+      }
+      const halfT = thickness / 2
+      minX -= halfT; maxX += halfT
+      minZ -= halfT; maxZ += halfT
+      const cx = Math.round(((minX + maxX) / 2) * 1000) / 1000
+      const cz = Math.round(((minZ + maxZ) / 2) * 1000) / 1000
+      size = [
+        Math.max(0.05, Math.round((maxX - minX) * 1000) / 1000),
+        size[1],
+        Math.max(0.05, Math.round((maxZ - minZ) * 1000) / 1000),
+      ]
+      pos = [cx, pos[1], cz]
+      rot = [0, 0, 0]
+      points = worldPts.map(([wx, wz]) => [Math.round((wx - cx) * 1000) / 1000, Math.round((wz - cz) * 1000) / 1000])
+    }
+  } else {
+    if (shape === 'arc') thickness = clamp(p?.thickness ?? orig?.thickness, 0.03, 1.2, 0.18)
+    if (p?.cornerRadius != null || orig?.cornerRadius != null) {
+      cornerRadius = clamp(p?.cornerRadius ?? orig?.cornerRadius, 0.01, 2.0, 0.25)
+    }
+  }
+
+  return {
+    label: String(p?.label || orig?.label || `Bagian ${idx + 1}`).slice(0, 50),
+    shape,
+    size,
+    pos,
+    rot,
+    radius: clamp(p?.radius, 0.002, 0.25, orig?.radius ?? (shape === 'cushion' ? 0.07 : 0.02)),
+    ...(cornerRadius != null ? { cornerRadius } : {}),
+    ...(thickness != null ? { thickness } : {}),
+    ...(points ? { points, roundCaps } : {}),
+    color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : (orig?.color || '#8c857b'),
+    material: okMats.has(p?.material) ? p.material : (orig?.material || 'wood'),
+    ...(action ? { action } : {}),
+  }
+}
+
+function sanitizeSpecGeometry(parts) {
+  if (!Array.isArray(parts) || parts.length < 2) return parts
+  const out = parts.map((p) => ({
+    ...p,
+    size: [...p.size],
+    pos: [...p.pos],
+    rot: [...p.rot],
+  }))
+
+  // 1) Ubah bantal dekorasi yang salah dibuat sebagai silinder berdiri ("sosis") menjadi shape "pillow"
+  for (const p of out) {
+    if (/bantal|pillow|throw/i.test(p.label) && !/dudukan|sandaran|seat|back/i.test(p.label) && p.shape === 'cylinder') {
+      p.shape = 'pillow'
+      const dMax = Math.max(p.size[0], p.size[1], p.size[2], 0.32)
+      p.size = [dMax, dMax * 0.92, Math.min(0.16, dMax * 0.38)]
+    }
+  }
+
+  // 2) Seragamkan level ketinggian bantal dudukan (seat cushions) & turunkan bantal yang melayang di udara
+  const isLeg = (p) => /kaki|leg|foot|caster|roda|plinth/i.test(p.label)
+  const isBase = (p) => /alas|base|rangka|frame|platform|bodi/i.test(p.label) && !/sandaran|back/i.test(p.label)
+  const isSeat = (p) => /dudukan|seat|chaise/i.test(p.label) && !/sandaran|back|alas|base|rangka/i.test(p.label)
+  const seats = out.filter(isSeat)
+  if (seats.length >= 2) {
+    const sortedY = seats.map((s) => s.pos[1]).sort((a, b) => a - b)
+    const sortedH = seats.map((s) => s.size[1]).sort((a, b) => a - b)
+    const medY = sortedY[Math.floor(sortedY.length / 2)]
+    const medH = sortedH[Math.floor(sortedH.length / 2)]
+    for (const s of seats) {
+      if (Math.abs(s.pos[1] - medY) > 0.04) {
+        s.size[1] = medH
+        s.pos[1] = medY
+      }
+    }
+  }
+
+  // Turunkan bantal dekorasi yang melayang jauh di atas dudukan
+  const boundsList = out.map(worldBoundsOf)
+  for (let i = 0; i < out.length; i++) {
+    const p = out[i]
+    if (!/bantal|pillow|cushion/i.test(p.label) || isBase(p) || isLeg(p)) continue
+    const b = boundsList[i]
+    let bestTop = -Infinity
+    for (let j = 0; j < out.length; j++) {
+      if (i === j || isLeg(out[j])) continue
+      const sb = boundsList[j]
+      const ovX = Math.min(b.maxX, sb.maxX) - Math.max(b.minX, sb.minX)
+      const ovZ = Math.min(b.maxZ, sb.maxZ) - Math.max(b.minZ, sb.minZ)
+      if (ovX > 0.04 && ovZ > 0.04 && sb.maxY <= b.minY + 0.12) {
+        if (sb.maxY > bestTop) bestTop = sb.maxY
+      }
+    }
+    if (bestTop > -Infinity && b.minY - bestTop > 0.03) {
+      p.pos[1] = Math.round((p.pos[1] - (b.minY - bestTop)) * 1000) / 1000
+    }
+  }
+
+  // 3) Tarik kaki yang tertinggal melayang di luar sudut lengkung ("arc") agar masuk tepat di bawah busur arc
+  const arcs = out.map((p, idx) => ({ p, b: worldBoundsOf(p), idx })).filter((x) => x.p.shape === 'arc')
+  for (let i = 0; i < out.length; i++) {
+    const leg = out[i]
+    if (!isLeg(leg)) continue
+    for (const { p: arc, b: ab } of arcs) {
+      if (leg.pos[0] < ab.minX - 0.14 || leg.pos[0] > ab.maxX + 0.14 || leg.pos[2] < ab.minZ - 0.14 || leg.pos[2] > ab.maxZ + 0.14) continue
+      const R = (arc.size[0] + arc.size[2]) / 2
+      const T = arc.thickness || Math.min(R * 0.35, 0.2)
+      const ry = arc.rot[1] || 0
+      const cLocalX = R / 2, cLocalZ = R / 2
+      const cosY = Math.cos(ry), sinY = Math.sin(ry)
+      const cx = arc.pos[0] + (cLocalX * cosY + cLocalZ * sinY)
+      const cz = arc.pos[2] + (-cLocalX * sinY + cLocalZ * cosY)
+      const dx = leg.pos[0] - cx
+      const dz = leg.pos[2] - cz
+      const dist = Math.hypot(dx, dz)
+      const targetR = Math.max(0.05, R - T * 0.55)
+      if (dist > R - 0.03 && dist > 0.001) {
+        leg.pos[0] = Math.round((cx + (dx / dist) * targetR) * 1000) / 1000
+        leg.pos[2] = Math.round((cz + (dz / dist) * targetR) * 1000) / 1000
+      }
+    }
+  }
+
+  return out
+}
+
+function worldBoundsOf(part) {
+  const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000
+  const [sx, sy, sz] = part.size || [0.5, 0.5, 0.5]
+  const [px, py, pz] = part.pos || [0, 0, 0]
+  const [rx, ry, rz] = part.rot || [0, 0, 0]
+  // Hitung ekstensi dunia (AABB) setelah rotasi Euler XYZ agar komponen yang diputar 90° akurat 100%
+  const cx = Math.cos(rx), sinX = Math.sin(rx)
+  const cy = Math.cos(ry), sinY = Math.sin(ry)
+  const cz = Math.cos(rz), sinZ = Math.sin(rz)
+  const m00 = cy * cz, m01 = sinX * sinY * cz - cx * sinZ, m02 = cx * sinY * cz + sinX * sinZ
+  const m10 = cy * sinZ, m11 = sinX * sinY * sinZ + cx * cz, m12 = cx * sinY * sinZ - sinX * cz
+  const m20 = -sinY, m21 = sinX * cy, m22 = cx * cy
+  const wx = Math.abs(m00) * sx + Math.abs(m01) * sy + Math.abs(m02) * sz
+  const wy = Math.abs(m10) * sx + Math.abs(m11) * sy + Math.abs(m12) * sz
+  const wz = Math.abs(m20) * sx + Math.abs(m21) * sy + Math.abs(m22) * sz
+  return {
+    minX: r3(px - wx / 2), maxX: r3(px + wx / 2),
+    minY: r3(py - wy / 2), maxY: r3(py + wy / 2),
+    minZ: r3(pz - wz / 2), maxZ: r3(pz + wz / 2),
+    worldSize: [r3(wx), r3(wy), r3(wz)],
+  }
+}
+
+const EDIT_PART_SYSTEM = `Kamu adalah Senior 3D CAD Furniture Engineer di InCAD. User telah memilih SATU ATAU BEBERAPA komponen tertentu ("selectedIndices") dengan klik 2x dan memberi instruksi perubahan. Setiap komponen dilengkapi "bounds" DUNIA SEBENARNYA (sudah memperhitungkan rotasi!).
 
 BALAS HANYA SATU OBJEK JSON VALID (tanpa markdown fence, tanpa teks di luar JSON).
-WAJIB tulis "plan" di atas sebelum "updates"/"addParts" untuk menghitung koordinat persis dari bounds!
+WAJIB tulis "plan" singkat (1-2 kalimat) di atas sebelum "updates"/"addParts" untuk menghitung koordinat sambungan persis dari bounds!
 
 SKEMA:
 {
-  "plan": "Ringkas 1-2 kalimat perhitungan posisi/sudut.",
+  "plan": "Ringkas perhitungan titik temu bounds tanpa celah.",
   "reply": "Penjelasan singkat 1 kalimat bahasa Indonesia santai tentang perubahan yang dilakukan",
   "updates": [
     {
       "index": 0,
       "part": {
-        ${PART_SCHEMA}
+        "label": "Nama bagian",
+        "shape": "cushion | rounded_box | box | cylinder | sphere | cone",
+        "size": [lebar_x_meter, tinggi_y_meter, dalam_z_meter],
+        "pos": [x_meter, y_meter, z_meter],
+        "rot": [rx_radian, ry_radian, rz_radian],
+        "radius": 0.02,
+        "color": "#rrggbb",
+        "material": "fabric | leather | wood | metal | glass | marble | plastic",
+        "action": { "type": "flip_open | pop_up | slide_out | hinge_left | hinge_right", "amount": 85 }
       }
     }
   ],
@@ -846,9 +1069,7 @@ ATURAN PRESISI (WAJIB DIPATUHI):
    - Jika berupa charging station/kotak kabel yang bisa dibuka: buat "Tutup Charging N" dengan "action": { "type": "flip_open", "amount": 85 } agar saat diklik terbuka!
 4. AKSI INTERAKTIF: Jika user meminta komponen yang sudah ada bisa dibuka/ditekan/ditarik/pop-up → ubah di "updates" dan pasang properti "action" ("flip_open", "pop_up", "slide_out", "hinge_left", atau "hinge_right").
 5. UBAH UKURAN/POSISI/WARNA/BAHAN: Konversi mm/cm ke meter (100 mm = 0.1 m, 10 cm = 0.1 m). Pertahankan properti lain yang tidak diminta diubah.
-6. Minimal salah satu dari "updates", "addParts", atau "deleteIndices" wajib terisi.
-7. ${MATERIAL_RULES}
-8. ${SHAPE_RULES}`
+6. Minimal salah satu dari "updates", "addParts", atau "deleteIndices" wajib terisi.`
 
 async function ai3dEditPart(req, res) {
   if (!AI.key) return json(res, 503, { error: 'Gateway AI belum dikonfigurasi di server.' })
@@ -861,17 +1082,12 @@ async function ai3dEditPart(req, res) {
   if (!spec || !Array.isArray(spec.parts) || selectedIndices.length === 0 || !instruction) {
     return json(res, 400, { error: 'Data komponen atau instruksi tidak valid.' })
   }
-  const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000
   const selectedItems = selectedIndices.map((idx) => {
     const sel = spec.parts[idx]
     return {
       index: idx,
       part: sel,
-      bounds: {
-        minX: r3(sel.pos[0] - sel.size[0] / 2), maxX: r3(sel.pos[0] + sel.size[0] / 2),
-        minY: r3(sel.pos[1] - sel.size[1] / 2), maxY: r3(sel.pos[1] + sel.size[1] / 2),
-        minZ: r3(sel.pos[2] - sel.size[2] / 2), maxZ: r3(sel.pos[2] + sel.size[2] / 2),
-      },
+      bounds: worldBoundsOf(sel),
     }
   })
   const recentHistory = Array.isArray(body?.history) ? body.history.slice(0, 6) : []
@@ -885,7 +1101,6 @@ async function ai3dEditPart(req, res) {
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + AI.key },
       body: JSON.stringify({
         model: editModel,
-        temperature: 0.15,
         messages: [
           { role: 'system', content: EDIT_PART_SYSTEM },
           {
@@ -895,7 +1110,7 @@ async function ai3dEditPart(req, res) {
               selectedIndices,
               selectedItems,
               recentEdits: recentHistory,
-              allPartsSummary: spec.parts.map((p, idx) => ({ index: idx, label: p.label, shape: p.shape, tufts: p.tufts, size: p.size, pos: p.pos, color: p.color, material: p.material, action: p.action })),
+              allPartsSummary: spec.parts.map((p, idx) => ({ index: idx, label: p.label, shape: p.shape, size: p.size, pos: p.pos, color: p.color, material: p.material, action: p.action })),
               instruction,
             }),
           },
@@ -907,11 +1122,76 @@ async function ai3dEditPart(req, res) {
     if (!r.ok || !text) return json(res, 502, { error: d?.error?.message || `Gateway AI gagal merespons (${r.status})` })
     const parsed = extractJsonObject(text)
     if (!parsed) return json(res, 502, { error: 'Format balasan AI tidak valid. Coba kirim ulang.' })
-    const { updates, addParts, deleteIndices } = cleanChanges(parsed, spec.parts)
+    const okShapes = new Set(['cushion', 'rounded_box', 'box', 'cylinder', 'sphere', 'cone'])
+    const okMats = new Set(['fabric', 'leather', 'wood', 'metal', 'glass', 'marble', 'plastic'])
+    const okActions = new Set(['flip_open', 'pop_up', 'slide_out', 'hinge_left', 'hinge_right'])
+    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb)
+    const cleanAction = (a, fb) => {
+      if (a === null) return undefined
+      const src = a && okActions.has(a.type) ? a : fb
+      return src && okActions.has(src.type) ? { type: src.type, amount: clamp(src.amount, 0.02, 160, src.type === 'pop_up' ? 0.1 : src.type === 'slide_out' ? 0.28 : 80) } : undefined
+    }
+    const cleanPart = (p, orig) => {
+      const action = cleanAction(p?.action, orig?.action)
+      return {
+        label: String(p?.label || orig?.label || 'Bagian baru').slice(0, 50),
+        shape: okShapes.has(p?.shape) ? p.shape : (orig?.shape || 'rounded_box'),
+        size: [
+          clamp(p?.size?.[0], 0.004, 6, orig?.size?.[0] ?? 0.1),
+          clamp(p?.size?.[1], 0.002, 4, orig?.size?.[1] ?? 0.02),
+          clamp(p?.size?.[2], 0.004, 6, orig?.size?.[2] ?? 0.1),
+        ],
+        pos: [
+          clamp(p?.pos?.[0], -5, 5, orig?.pos?.[0] ?? 0),
+          clamp(p?.pos?.[1], -1, 5, orig?.pos?.[1] ?? 0.5),
+          clamp(p?.pos?.[2], -5, 5, orig?.pos?.[2] ?? 0),
+        ],
+        rot: [
+          clamp(p?.rot?.[0], -3.15, 3.15, orig?.rot?.[0] ?? 0),
+          clamp(p?.rot?.[1], -3.15, 3.15, orig?.rot?.[1] ?? 0),
+          clamp(p?.rot?.[2], -3.15, 3.15, orig?.rot?.[2] ?? 0),
+        ],
+        radius: clamp(p?.radius, 0.002, 0.25, orig?.radius ?? 0.015),
+        color: typeof p?.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : (orig?.color || '#333333'),
+        material: okMats.has(p?.material) ? p.material : (orig?.material || 'metal'),
+        ...(action ? { action } : {}),
+      }
+    }
+
+    const updates = []
+    for (const u of Array.isArray(parsed.updates) ? parsed.updates : []) {
+      const idx = Number(u?.index)
+      if (!Number.isInteger(idx) || idx < 0 || idx >= spec.parts.length || !u?.part) continue
+      updates.push({ index: idx, part: cleanPart(u.part, spec.parts[idx]) })
+    }
+    const addParts = (Array.isArray(parsed.addParts) ? parsed.addParts : []).slice(0, 20).map((p) => cleanPart(p, null))
+    const deleteIndices = (Array.isArray(parsed.deleteIndices) ? parsed.deleteIndices : [])
+      .map(Number)
+      .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < spec.parts.length)
+
     if (!updates.length && !addParts.length && !deleteIndices.length) {
       return json(res, 422, { error: 'AI tidak menghasilkan perubahan pada komponen.' })
     }
-    json(res, 200, { reply: String(parsed.reply || 'Komponen berhasil diperbarui.'), updates, addParts, deleteIndices })
+    // Jalankan sanitizer fisika & kaki-sudut-arc pada hasil gabungan agar tidak ada kaki/bantal melayang
+    const previewParts = spec.parts.map((p) => ({ ...p }))
+    for (const u of updates) previewParts[u.index] = u.part
+    const delSet = new Set(deleteIndices)
+    const merged = [...previewParts.filter((_, idx) => !delSet.has(idx)), ...addParts]
+    const sanitized = sanitizeSpecGeometry(merged)
+    let cursor = 0
+    const finalUpdates = []
+    const updateMap = new Map(updates.map((u) => [u.index, u.part]))
+    for (let origIdx = 0; origIdx < spec.parts.length; origIdx++) {
+      if (delSet.has(origIdx)) continue
+      const sPart = sanitized[cursor++]
+      const origPart = spec.parts[origIdx]
+      const changedBySanitizer = sPart.pos[0] !== origPart.pos[0] || sPart.pos[1] !== origPart.pos[1] || sPart.pos[2] !== origPart.pos[2] || sPart.shape !== origPart.shape
+      if (updateMap.has(origIdx) || changedBySanitizer) {
+        finalUpdates.push({ index: origIdx, part: sPart })
+      }
+    }
+    const finalAddParts = sanitized.slice(cursor)
+    json(res, 200, { reply: String(parsed.reply || 'Komponen berhasil diperbarui.'), updates: finalUpdates, addParts: finalAddParts, deleteIndices })
   } catch (err) {
     console.error('[ai3d] edit-part error:', String(err).slice(0, 200))
     const msg = err?.name === 'AbortError'
@@ -955,7 +1235,7 @@ http.createServer((req, res) => {
   if (jm && req.method === 'GET') return poll(res, jm[1])
   // laporan error dari browser (untuk diagnosis masalah di HP); isi dibatasi, tidak menyimpan data pribadi
   if (p === '/api/client-log' && req.method === 'POST') {
-    readBody(req, 4000).then((b) => console.log(`[client] ${new Date().toISOString()} ${req.headers['user-agent']?.slice(0, 120)} ${b.slice(0, 1500)}`)).catch(() => {})
+    readBody(req, 4000).then((b) => console.log(`[client] ${new Date().toISOString()} ${req.headers['user-agent']?.slice(0, 120)} ${b.slice(0, 1500)}`)).catch(() => { })
     res.writeHead(204).end(); return
   }
   if (p === '/api/health') return json(res, 200, { ok: true, ai: !!AI.key, model: AI.model })

@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { rp } from "../mock"
-import { listProjects } from "../store"
+import { deleteProject, listProjects } from "../store"
 import { go, href } from "../router"
 import { PageHeader } from "../AppShell"
 import { StatusBadge, Thumb } from "./shared"
@@ -18,8 +18,10 @@ export default function Projects() {
   const [q, setQ] = useState("")
   const [st, setSt] = useState("semua")
   const [view, setView] = useState("grid")
+  const [rev, setRev] = useState(0)
   const list = useMemo(() => listProjects().filter((p) =>
-    (st === "semua" || p.status === st) && (p.name + p.client).toLowerCase().includes(q.toLowerCase())), [q, st])
+    (st === "semua" || p.status === st) && (p.name + p.client).toLowerCase().includes(q.toLowerCase())), [q, st, rev])
+  const handleDelete = (id: string) => { deleteProject(id); setRev((n) => n + 1) }
 
   return (
     <>
@@ -52,9 +54,9 @@ export default function Projects() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {list.map((p) => (
             <Card key={p.id} className="group gap-0 p-0 transition-shadow hover:shadow-incad-hover">
-              <a href={href("/proyek/" + p.id)} className="block p-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 rounded-xl">
-                <Thumb color={p.thumb} className="aspect-[16/10] w-full" />
-              </a>
+              <div className="p-2">
+                <Thumb color={p.thumb} project={p} interactive onOpen={() => go("/proyek/" + p.id)} className="aspect-[16/10] w-full" />
+              </div>
               <div className="flex items-start gap-2 p-4 pt-2">
                 <div className="min-w-0 flex-1">
                   <a href={href("/proyek/" + p.id)} className="block truncate font-medium hover:underline">{p.name}</a>
@@ -64,7 +66,7 @@ export default function Projects() {
                     <span className="ml-auto text-sm tabular-nums">{rp(p.total)}</span>
                   </div>
                 </div>
-                <RowMenu id={p.id} />
+                <RowMenu id={p.id} onDelete={() => handleDelete(p.id)} />
               </div>
             </Card>
           ))}
@@ -80,7 +82,7 @@ export default function Projects() {
               <TableRow key={p.id}>
                 <TableCell className="max-w-[49vw] pl-3 sm:pl-4">
                   <a href={href("/proyek/" + p.id)} className="flex min-w-0 items-center gap-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-3">
-                    <Thumb color={p.thumb} className="size-10 shrink-0 rounded-lg sm:h-11 sm:w-16" />
+                    <Thumb color={p.thumb} project={p} className="size-10 shrink-0 rounded-lg sm:h-11 sm:w-16" />
                     <span className="min-w-0">
                       <span className="block whitespace-normal wrap-anywhere font-medium sm:truncate">{p.name}</span>
                       <span className="block truncate text-xs text-muted-foreground">{p.client} · v{p.version}</span>
@@ -92,7 +94,7 @@ export default function Projects() {
                 <TableCell className="hidden md:table-cell">{p.owner}</TableCell>
                 <TableCell className="hidden text-muted-foreground md:table-cell">{p.updated}</TableCell>
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{rp(p.total)}</TableCell>
-                <TableCell><RowMenu id={p.id} /></TableCell>
+                <TableCell><RowMenu id={p.id} onDelete={() => handleDelete(p.id)} /></TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -102,7 +104,7 @@ export default function Projects() {
   )
 }
 
-function RowMenu({ id }: { id: string }) {
+function RowMenu({ id, onDelete }: { id: string; onDelete: () => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Aksi proyek"><MoreHorizontal /></Button></DropdownMenuTrigger>
@@ -110,7 +112,7 @@ function RowMenu({ id }: { id: string }) {
         <DropdownMenuItem onClick={() => go("/proyek/" + id)}>Buka editor</DropdownMenuItem>
         <DropdownMenuItem>Duplikat</DropdownMenuItem>
         <DropdownMenuItem>Riwayat versi</DropdownMenuItem>
-        <DropdownMenuItem variant="destructive">Arsipkan</DropdownMenuItem>
+        <DropdownMenuItem variant="destructive" onClick={onDelete}>Hapus</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

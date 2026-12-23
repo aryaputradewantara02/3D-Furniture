@@ -9,14 +9,7 @@ export type Project = {
   version: number; updated: string; owner: string; total: number; thumb: string
 }
 
-export const PROJECTS: Project[] = [
-  { id: "p-01", name: "Meja kerja Ruang Rapat Lt. 3", client: "PT Intek", template: "Meja kerja", status: "review", version: 4, updated: "Hari ini, 15:20", owner: "Luthfi", total: 2_840_000, thumb: "#c9a678" },
-  { id: "p-02", name: "Meja resepsionis lobby", client: "Klinik Sehat", template: "Meja kerja", status: "draft", version: 2, updated: "Kemarin", owner: "Rina", total: 4_120_000, thumb: "#eceae4" },
-  { id: "p-03", name: "Meja makan kaca 6 kursi", client: "Bu Sari", template: "Meja kerja", status: "final", version: 7, updated: "14 Des", owner: "Luthfi", total: 6_950_000, thumb: "#cfe3e3" },
-  { id: "p-04", name: "Meja belajar anak", client: "Pak Dimas", template: "Meja kerja", status: "draft", version: 1, updated: "12 Des", owner: "Andi", total: 1_310_000, thumb: "#d8b98c" },
-  { id: "p-05", name: "Workstation open space (8 unit)", client: "Startup Kopi", template: "Meja kerja", status: "review", version: 3, updated: "10 Des", owner: "Rina", total: 22_400_000, thumb: "#46464a" },
-  { id: "p-06", name: "Meja kopi walnut", client: "Cafe Senja", template: "Meja kerja", status: "final", version: 5, updated: "8 Des", owner: "Andi", total: 1_980_000, thumb: "#6b4a33" },
-]
+export const PROJECTS: Project[] = []
 
 export const STATUS: Record<Status, { label: string; cls: string }> = {
   draft: { label: "Draft", cls: "bg-muted text-muted-foreground" },

@@ -69,30 +69,43 @@ export class GlbViewer {
   private meshByPartIndex = new Map<number, THREE.Mesh>()
   private anims = new Map<number, AnimEntry>()
   private onPartSelect?: (partIndex: number | null, meshName: string | null) => void
+  private onBoxSelect?: (partIndices: number[]) => void
   private onActionToggle?: (partIndex: number, isOpen: boolean) => void
   private handleDblClick: (ev: MouseEvent) => void
   private handlePointerDown: (ev: PointerEvent) => void
+  private handlePointerMove: (ev: PointerEvent) => void
   private handlePointerUp: (ev: PointerEvent) => void
   private pointerDownPos = { x: 0, y: 0 }
+  private boxSelectMode = false
+  private isDraggingBox = false
+  private boxStart = { x: 0, y: 0 }
+  private boxEl: HTMLDivElement
   private raf = 0
   private ro: ResizeObserver
   private radius = 2.4
   private center = new THREE.Vector3(0, 0.45, 0)
   private wireframe = false
+  private insetLeft = 0
+  private insetRight = 0
+  private currentOffsetX = 0
+  private targetOffsetX = 0
 
   constructor(el: HTMLElement, opts?: {
     onPartSelect?: (partIndex: number | null, meshName: string | null) => void
+    onBoxSelect?: (partIndices: number[]) => void
     onActionToggle?: (partIndex: number, isOpen: boolean) => void
   }) {
     this.el = el
     this.onPartSelect = opts?.onPartSelect
+    this.onBoxSelect = opts?.onBoxSelect
     this.onActionToggle = opts?.onActionToggle
     this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color("#f3f2ee")
+    this.scene.background = new THREE.Color("#f3f1ec")
+    this.scene.fog = new THREE.Fog("#f3f1ec", 11, 26)
 
     const w = Math.max(1, el.clientWidth)
     const h = Math.max(1, el.clientHeight)
-    this.camera = new THREE.PerspectiveCamera(36, w / h, 0.02, 100)
+    this.camera = new THREE.PerspectiveCamera(35, w / h, 0.02, 100)
     this.camera.position.set(2.8, 2.1, 3.2)
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" })
@@ -100,47 +113,64 @@ export class GlbViewer {
     this.renderer.setSize(w, h)
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+<<<<<<< HEAD
     // Menjaga warna bahan tetap dekat dengan hex di spec; ACES menggeser warna dan kontrasnya
     applyFurnitureToneMapping(this.renderer)
     this.renderer.toneMappingExposure = DEFAULT_EXPOSURE
+=======
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.toneMappingExposure = 1.04
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
     el.appendChild(this.renderer.domElement)
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer)
     this.envTex = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     this.metalEnvTex = createMetalEnvironment(this.pmrem)
     this.scene.environment = this.envTex
+<<<<<<< HEAD
     // RoomEnvironment sudah jadi cahaya ambient; intensitas penuh membuat warna bahan terlalu terang
     this.scene.environmentIntensity = 0.45
+=======
 
-    const key = new THREE.DirectionalLight(0xfffaf2, 1.35)
-    key.position.set(4.5, 7.5, 5.0)
+    // Pencahayaan 3-titik fotografi studio (Key hangat, Fill sejuk, Rim belakang untuk kilau tepi kain)
+    const hemi = new THREE.HemisphereLight(0xfffdf8, 0xd8d3c8, 0.65)
+    this.scene.add(hemi)
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
+
+    const key = new THREE.DirectionalLight(0xfff6e9, 1.55)
+    key.position.set(4.2, 6.8, 4.8)
     key.castShadow = true
     key.shadow.mapSize.set(2048, 2048)
     key.shadow.camera.near = 0.5
-    key.shadow.camera.far = 25
-    const d = 4.5
+    key.shadow.camera.far = 22
+    const d = 3.6
     key.shadow.camera.left = -d
     key.shadow.camera.right = d
     key.shadow.camera.top = d
     key.shadow.camera.bottom = -d
-    key.shadow.bias = -0.0005
-    key.shadow.radius = 3
+    key.shadow.bias = -0.0004
+    key.shadow.normalBias = 0.015
+    key.shadow.radius = 4
     this.scene.add(key)
 
-    const rim = new THREE.DirectionalLight(0xeef4ff, 0.45)
-    rim.position.set(-4, 3.5, -4)
+    const fill = new THREE.DirectionalLight(0xdbeafe, 0.45)
+    fill.position.set(-5.0, 3.2, 2.5)
+    this.scene.add(fill)
+
+    const rim = new THREE.DirectionalLight(0xfef3c7, 0.6)
+    rim.position.set(-3.2, 4.5, -5.2)
     this.scene.add(rim)
 
-    // Lantai bayangan & grid
+    // Lantai bayangan lembut & grid halus
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(30, 30),
-      new THREE.ShadowMaterial({ opacity: 0.18 })
+      new THREE.PlaneGeometry(36, 36),
+      new THREE.ShadowMaterial({ opacity: 0.22 })
     )
     floor.rotation.x = -Math.PI / 2
     floor.receiveShadow = true
     this.scene.add(floor)
 
-    this.grid = new THREE.GridHelper(8, 16, 0xd4d1c8, 0xe5e3dc)
+    this.grid = new THREE.GridHelper(12, 24, 0xd6d2c8, 0xe7e4dc)
     this.grid.position.y = 0.001
     this.scene.add(this.grid)
 
@@ -189,11 +219,51 @@ export class GlbViewer {
       const idx = chosenIdx >= 0 ? chosenIdx : null
       this.onPartSelect?.(idx, chosen.name || null)
     }
+    this.boxEl = document.createElement("div")
+    this.boxEl.style.cssText =
+      "position:fixed;display:none;pointer-events:none;z-index:40;border:1.5px solid #2563eb;background:rgba(37,99,235,0.14);border-radius:4px;"
+    document.body.appendChild(this.boxEl)
+
     this.handlePointerDown = (ev: PointerEvent) => {
       this.pointerDownPos = { x: ev.clientX, y: ev.clientY }
+      if (ev.button === 0 && (this.boxSelectMode || ev.shiftKey) && this.modelGroup) {
+        this.isDraggingBox = true
+        this.boxStart = { x: ev.clientX, y: ev.clientY }
+        this.controls.enabled = false
+        this.boxEl.style.left = `${ev.clientX}px`
+        this.boxEl.style.top = `${ev.clientY}px`
+        this.boxEl.style.width = "0px"
+        this.boxEl.style.height = "0px"
+        this.boxEl.style.display = "block"
+      }
+    }
+    this.handlePointerMove = (ev: PointerEvent) => {
+      if (!this.isDraggingBox) return
+      const x1 = Math.min(this.boxStart.x, ev.clientX)
+      const y1 = Math.min(this.boxStart.y, ev.clientY)
+      const w = Math.abs(ev.clientX - this.boxStart.x)
+      const h = Math.abs(ev.clientY - this.boxStart.y)
+      this.boxEl.style.left = `${x1}px`
+      this.boxEl.style.top = `${y1}px`
+      this.boxEl.style.width = `${w}px`
+      this.boxEl.style.height = `${h}px`
     }
     this.handlePointerUp = (ev: PointerEvent) => {
-      if (ev.button !== 0 || !this.modelGroup || this.anims.size === 0) return
+      if (this.isDraggingBox) {
+        this.isDraggingBox = false
+        this.boxEl.style.display = "none"
+        this.controls.enabled = !this.boxSelectMode
+        const x1 = Math.min(this.boxStart.x, ev.clientX)
+        const y1 = Math.min(this.boxStart.y, ev.clientY)
+        const x2 = Math.max(this.boxStart.x, ev.clientX)
+        const y2 = Math.max(this.boxStart.y, ev.clientY)
+        if (x2 - x1 > 6 || y2 - y1 > 6) {
+          const picked = this.pickPartsInScreenRect(x1, y1, x2, y2)
+          this.onBoxSelect?.(picked)
+          return
+        }
+      }
+      if (ev.button !== 0 || !this.modelGroup || this.anims.size === 0 || this.boxSelectMode) return
       const dx = ev.clientX - this.pointerDownPos.x
       const dy = ev.clientY - this.pointerDownPos.y
       if (dx * dx + dy * dy > 25) return // abaikan drag kamera
@@ -219,23 +289,96 @@ export class GlbViewer {
       if (idx >= 0) this.togglePartAction(idx)
     }
     this.renderer.domElement.addEventListener("pointerdown", this.handlePointerDown)
-    this.renderer.domElement.addEventListener("pointerup", this.handlePointerUp)
+    window.addEventListener("pointermove", this.handlePointerMove)
+    window.addEventListener("pointerup", this.handlePointerUp)
     this.renderer.domElement.addEventListener("dblclick", this.handleDblClick)
 
     const tick = () => {
       this.raf = requestAnimationFrame(tick)
       this.stepAnimations()
+      this.stepCameraOffset()
       this.controls.update()
       this.renderer.render(this.scene, this.camera)
     }
     tick()
   }
 
+  setBoxSelectMode(on: boolean) {
+    this.boxSelectMode = on
+    this.controls.enabled = !on
+    this.renderer.domElement.style.cursor = on ? "crosshair" : ""
+  }
+
+  private pickPartsInScreenRect(x1: number, y1: number, x2: number, y2: number): number[] {
+    const rect = this.renderer.domElement.getBoundingClientRect()
+    const picked: number[] = []
+    const v = new THREE.Vector3()
+    const box = new THREE.Box3()
+    const ctr = new THREE.Vector3()
+
+    const toScreen = (pt: THREE.Vector3) => {
+      v.copy(pt).project(this.camera)
+      return {
+        x: rect.left + ((v.x + 1) / 2) * rect.width,
+        y: rect.top + ((-v.y + 1) / 2) * rect.height,
+        inFront: v.z >= -1 && v.z <= 1,
+      }
+    }
+    const inside = (sx: number, sy: number) => sx >= x1 && sx <= x2 && sy >= y1 && sy <= y2
+
+    for (const [idx, mesh] of this.meshByPartIndex) {
+      mesh.updateWorldMatrix(true, false)
+      box.setFromObject(mesh)
+      box.getCenter(ctr)
+      const sc = toScreen(ctr)
+      if (sc.inFront && inside(sc.x, sc.y)) {
+        picked.push(idx)
+        continue
+      }
+      // Cek 8 sudut bounding box komponen: jika minimal 2 sudut masuk kotak seleksi, ikut terpilih
+      const xs = [box.min.x, box.max.x], ys = [box.min.y, box.max.y], zs = [box.min.z, box.max.z]
+      let hits = 0
+      for (const cx of xs) for (const cy of ys) for (const cz of zs) {
+        const p = toScreen(new THREE.Vector3(cx, cy, cz))
+        if (p.inFront && inside(p.x, p.y)) hits++
+      }
+      if (hits >= 2) picked.push(idx)
+    }
+    return picked
+  }
+
+  setViewportInsets(leftPx: number, rightPx: number) {
+    this.insetLeft = Math.max(0, leftPx)
+    this.insetRight = Math.max(0, rightPx)
+    this.targetOffsetX = (this.insetRight - this.insetLeft) / 2
+  }
+
+  private stepCameraOffset() {
+    const diff = this.targetOffsetX - this.currentOffsetX
+    if (Math.abs(diff) < 0.3) {
+      if (this.currentOffsetX !== this.targetOffsetX) {
+        this.currentOffsetX = this.targetOffsetX
+        this.applyCameraOffset()
+      }
+      return
+    }
+    this.currentOffsetX += diff * 0.16
+    this.applyCameraOffset()
+  }
+
+  private applyCameraOffset() {
+    const w = Math.max(1, this.el.clientWidth)
+    const h = Math.max(1, this.el.clientHeight)
+    if (Math.abs(this.currentOffsetX) < 0.5) this.camera.clearViewOffset()
+    else this.camera.setViewOffset(w, h, this.currentOffsetX, 0, w, h)
+    this.camera.updateProjectionMatrix()
+  }
+
   private resize() {
     const w = Math.max(1, this.el.clientWidth)
     const h = Math.max(1, this.el.clientHeight)
     this.camera.aspect = w / h
-    this.camera.updateProjectionMatrix()
+    this.applyCameraOffset()
     this.renderer.setSize(w, h)
   }
 
@@ -670,17 +813,25 @@ export class GlbViewer {
         const m = o as THREE.Mesh
         m.castShadow = true
         m.receiveShadow = true
-        const match = m.name.match(/^part_(\d+)__/)
+        const match = m.name.match(/^part_(\d+)__(?:(fabric|leather|wood|metal|glass|marble|plastic)__)?/)
         const idx = match ? Number(match[1]) : meshes
+        const matType = (match?.[2] as Vision3dPart["material"] | undefined)
         m.userData.partIndex = idx
         this.meshByPartIndex.set(idx, m)
         meshes++
         const g = m.geometry
         if (g.index) triangles += g.index.count / 3
         else if (g.attributes.position) triangles += g.attributes.position.count / 3
-        // Clone material per mesh agar highlight & properti tiap komponen 100% terpisah
-        if (Array.isArray(m.material)) m.material = m.material.map((mt) => mt.clone())
-        else if (m.material) m.material = m.material.clone()
+        // Upgrade ke MeshPhysicalMaterial + tekstur PBR studio (serat kain+sheen, urat kayu, kulit, marmer, brushed metal)
+        if (matType && !Array.isArray(m.material) && m.material && "color" in m.material) {
+          const hex = "#" + (m.material as THREE.MeshStandardMaterial).color.getHexString()
+          m.material.dispose()
+          m.material = createStudioPhysicalMaterial(matType, hex)
+        } else if (Array.isArray(m.material)) {
+          m.material = m.material.map((mt) => mt.clone())
+        } else if (m.material) {
+          m.material = m.material.clone()
+        }
         const mats = Array.isArray(m.material) ? m.material : [m.material]
         for (const mt of mats) {
           if ("wireframe" in mt) (mt as THREE.MeshStandardMaterial).wireframe = this.wireframe
@@ -782,6 +933,7 @@ export class GlbViewer {
     return new Blob([buf], { type: "model/gltf-binary" })
   }
 
+<<<<<<< HEAD
   /** Potret model dari sudut kamera tertentu, memenuhi bingkai. Dipakai untuk dibandingkan dengan foto referensi. */
   snapshot({ yaw, pitch }: PhotoCamera): string {
     this.renderer.setPixelRatio(1) // cukup untuk AI; resolusi retina hanya memperbesar kiriman
@@ -806,6 +958,50 @@ export class GlbViewer {
     this.controls.update()
     this.renderer.render(this.scene, this.camera)
     return this.renderer.domElement.toDataURL("image/jpeg", 0.88)
+=======
+  captureThumbnail(width = 512, height = 320): string | null {
+    if (!this.modelGroup) return null
+    const prevGrid = this.grid.visible
+    this.grid.visible = false
+    this.camera.clearViewOffset()
+    this.camera.updateProjectionMatrix()
+    const hiddenOutlines: THREE.LineSegments[] = []
+    for (const { mesh, outline } of this.selectionHighlights.values()) {
+      if (outline.visible) { outline.visible = false; hiddenOutlines.push(outline) }
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      for (const mt of mats) if ("emissive" in mt) (mt as THREE.MeshStandardMaterial).emissive.setHex(0x000000)
+    }
+    this.renderer.render(this.scene, this.camera)
+    const src = this.renderer.domElement
+    const out = document.createElement("canvas")
+    out.width = width
+    out.height = height
+    const ctx = out.getContext("2d")
+    let dataUrl: string | null = null
+    if (ctx && src.width > 0 && src.height > 0) {
+      ctx.fillStyle = "#f3f2ee"
+      ctx.fillRect(0, 0, width, height)
+      const scale = Math.min(width / src.width, height / src.height) * 1.15
+      const dw = src.width * scale
+      const dh = src.height * scale
+      ctx.drawImage(src, (width - dw) / 2, (height - dh) / 2, dw, dh)
+      dataUrl = out.toDataURL("image/jpeg", 0.86)
+    }
+    this.grid.visible = prevGrid
+    this.applyCameraOffset()
+    for (const o of hiddenOutlines) o.visible = true
+    for (const { mesh } of this.selectionHighlights.values()) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      for (const mt of mats) {
+        if ("emissive" in mt) {
+          ;(mt as THREE.MeshStandardMaterial).emissive.setHex(0x1d4ed8)
+          ;(mt as THREE.MeshStandardMaterial).emissiveIntensity = 0.22
+        }
+      }
+    }
+    this.renderer.render(this.scene, this.camera)
+    return dataUrl
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   }
 
   setExposure(val: number) {
@@ -815,8 +1011,10 @@ export class GlbViewer {
   dispose() {
     cancelAnimationFrame(this.raf)
     this.renderer.domElement.removeEventListener("pointerdown", this.handlePointerDown)
-    this.renderer.domElement.removeEventListener("pointerup", this.handlePointerUp)
+    window.removeEventListener("pointermove", this.handlePointerMove)
+    window.removeEventListener("pointerup", this.handlePointerUp)
     this.renderer.domElement.removeEventListener("dblclick", this.handleDblClick)
+    this.boxEl.remove()
     this.ro.disconnect()
     this.clearModel()
     this.controls.dispose()
@@ -990,11 +1188,19 @@ export async function generateDemoGlb(opts: { prompt?: string; imageDataUrl?: st
 
 export type Vision3dPart = {
   label: string
+<<<<<<< HEAD
   shape: SoftShape | "splayed_leg" | "rounded_box" | "box" | "cylinder" | "sphere" | "cone"
+=======
+  shape: "cushion" | "pillow" | "rounded_box" | "box" | "cylinder" | "sphere" | "cone" | "arc" | "path_wall"
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   size: [number, number, number]
   pos: [number, number, number]
   rot: [number, number, number]
   radius: number
+  cornerRadius?: number
+  thickness?: number
+  points?: [number, number][]
+  roundCaps?: boolean
   color: string
   material: "fabric" | "leather" | "wood" | "metal" | "glass" | "marble" | "plastic"
   isAdded?: boolean
@@ -1013,6 +1219,592 @@ export type Vision3dSpec = {
   parts: Vision3dPart[]
 }
 
+<<<<<<< HEAD
+=======
+// ---------- Generator Tekstur PBR Prosedural Studio (512×512) ----------
+
+type PbrMapSet = { map?: THREE.CanvasTexture; bumpMap?: THREE.CanvasTexture; roughnessMap?: THREE.CanvasTexture }
+const pbrMapCache = new Map<string, PbrMapSet>()
+
+function hash2d(x: number, y: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123
+  return n - Math.floor(n)
+}
+
+function getProceduralPbrMaps(type: Vision3dPart["material"]): PbrMapSet {
+  const cached = pbrMapCache.get(type)
+  if (cached) return cached
+
+  const makeTex = (draw: (ctx: CanvasRenderingContext2D, sz: number) => void, sz = 512, repX = 4, repY = 4, srgb = false) => {
+    const c = document.createElement("canvas")
+    c.width = sz; c.height = sz
+    const ctx = c.getContext("2d")!
+    draw(ctx, sz)
+    const tex = new THREE.CanvasTexture(c)
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+    tex.repeat.set(repX, repY)
+    tex.anisotropy = 8
+    if (srgb) tex.colorSpace = THREE.SRGBColorSpace
+    return tex
+  }
+
+  let set: PbrMapSet = {}
+
+  if (type === "fabric") {
+    // Anyaman linen/bouclé alami (serat horizontal + vertikal halus)
+    const bumpMap = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#808080"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let y = 0; y < sz; y += 2) {
+        const rowTone = 120 + Math.floor(hash2d(0, y) * 18)
+        ctx.fillStyle = `rgb(${rowTone},${rowTone},${rowTone})`
+        ctx.fillRect(0, y, sz, 1)
+      }
+      for (let x = 0; x < sz; x += 2) {
+        const colTone = 118 + Math.floor(hash2d(x, 1) * 20)
+        ctx.fillStyle = `rgba(${colTone},${colTone},${colTone},0.65)`
+        ctx.fillRect(x, 0, 1, sz)
+      }
+      // Micro-slub serat linen
+      for (let i = 0; i < 450; i++) {
+        const x = Math.floor(hash2d(i, 2) * sz)
+        const y = Math.floor(hash2d(i, 3) * sz)
+        const len = 6 + Math.floor(hash2d(i, 4) * 18)
+        const v = hash2d(i, 5) > 0.5 ? 168 : 92
+        ctx.fillStyle = `rgba(${v},${v},${v},0.45)`
+        if (i % 2 === 0) ctx.fillRect(x, y, len, 1.5)
+        else ctx.fillRect(x, y, 1.5, len)
+      }
+    }, 256, 6, 6)
+    const roughnessMap = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#e6e6e6"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let y = 0; y < sz; y += 4) {
+        for (let x = 0; x < sz; x += 4) {
+          const v = 212 + Math.floor(hash2d(x, y) * 36)
+          ctx.fillStyle = `rgb(${v},${v},${v})`
+          ctx.fillRect(x, y, 4, 4)
+        }
+      }
+    }, 256, 6, 6)
+    set = { bumpMap, roughnessMap }
+  } else if (type === "wood") {
+    // Urat kayu alami (subtle tonal variation + pori halus)
+    const map = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#ffffff"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let y = 0; y < sz; y++) {
+        const wave = Math.sin(y * 0.09) * 12 + Math.sin(y * 0.27) * 5
+        const grain = Math.sin((y + wave) * 0.45) * 0.5 + 0.5
+        const v = Math.round(224 + grain * 26 - hash2d(1, y) * 8)
+        ctx.fillStyle = `rgb(${v},${v},${v})`
+        ctx.fillRect(0, y, sz, 1)
+      }
+      // Garis serat panjang halus
+      for (let i = 0; i < 180; i++) {
+        const y = hash2d(i, 7) * sz
+        const v = 205 + Math.floor(hash2d(i, 8) * 28)
+        ctx.fillStyle = `rgba(${v},${v},${v},0.35)`
+        ctx.fillRect(0, y, sz, 1 + hash2d(i, 9) * 1.5)
+      }
+    }, 256, 2, 2, true)
+    const bumpMap = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#808080"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let y = 0; y < sz; y += 2) {
+        const v = 115 + Math.floor((Math.sin(y * 0.35) * 0.5 + 0.5) * 26)
+        ctx.fillStyle = `rgb(${v},${v},${v})`
+        ctx.fillRect(0, y, sz, 2)
+      }
+    }, 256, 2, 2)
+    set = { map, bumpMap }
+  } else if (type === "leather") {
+    // Tekstur pori kulit (pebble grain halus)
+    const bumpMap = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#7c7c7c"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let i = 0; i < 1600; i++) {
+        const x = hash2d(i, 11) * sz
+        const y = hash2d(i, 12) * sz
+        const r = 1.5 + hash2d(i, 13) * 3.2
+        const v = 138 + Math.floor(hash2d(i, 14) * 34)
+        ctx.fillStyle = `rgba(${v},${v},${v},0.45)`
+        ctx.beginPath()
+        ctx.arc(x, y, r, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }, 256, 5, 5)
+    set = { bumpMap }
+  } else if (type === "marble") {
+    // Urat batu marmer organik
+    const map = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#fafafa"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let v = 0; v < 14; v++) {
+        ctx.beginPath()
+        let x = hash2d(v, 20) * sz
+        let y = 0
+        ctx.moveTo(x, y)
+        for (let step = 0; step < 30; step++) {
+          x += (hash2d(v * 31 + step, 21) - 0.45) * 24
+          y += sz / 28
+          ctx.lineTo(x, y)
+        }
+        ctx.strokeStyle = `rgba(145,145,152,${0.12 + hash2d(v, 22) * 0.16})`
+        ctx.lineWidth = 0.8 + hash2d(v, 23) * 2.2
+        ctx.stroke()
+      }
+    }, 256, 2, 2, true)
+    set = { map }
+  } else if (type === "metal") {
+    // Tekstur brushed metal halus
+    const bumpMap = makeTex((ctx, sz) => {
+      ctx.fillStyle = "#808080"
+      ctx.fillRect(0, 0, sz, sz)
+      for (let y = 0; y < sz; y++) {
+        const v = 118 + Math.floor(hash2d(2, y) * 20)
+        ctx.fillStyle = `rgb(${v},${v},${v})`
+        ctx.fillRect(0, y, sz, 1)
+      }
+    }, 256, 3, 3)
+    set = { bumpMap }
+  }
+
+  pbrMapCache.set(type, set)
+  return set
+}
+
+function createStudioPhysicalMaterial(type: Vision3dPart["material"], hex: string): THREE.MeshPhysicalMaterial {
+  const color = new THREE.Color(hex || "#8c857b")
+  const maps = getProceduralPbrMaps(type)
+
+  if (type === "fabric") {
+    const sheenColor = color.clone().lerp(new THREE.Color("#ffffff"), 0.32)
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      roughness: 0.94,
+      metalness: 0.0,
+      bumpMap: maps.bumpMap,
+      bumpScale: 0.0085,
+      roughnessMap: maps.roughnessMap,
+      sheen: 0.78,
+      sheenRoughness: 0.62,
+      sheenColor,
+      envMapIntensity: 0.42,
+    })
+  }
+  if (type === "leather") {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      roughness: 0.46,
+      metalness: 0.02,
+      bumpMap: maps.bumpMap,
+      bumpScale: 0.004,
+      clearcoat: 0.18,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 0.75,
+    })
+  }
+  if (type === "wood") {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      map: maps.map,
+      bumpMap: maps.bumpMap,
+      bumpScale: 0.0035,
+      roughness: 0.56,
+      metalness: 0.02,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.48,
+      envMapIntensity: 0.65,
+    })
+  }
+  if (type === "metal") {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      bumpMap: maps.bumpMap,
+      bumpScale: 0.002,
+      roughness: 0.28,
+      metalness: 0.88,
+      envMapIntensity: 1.15,
+    })
+  }
+  if (type === "glass") {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      roughness: 0.06,
+      metalness: 0.0,
+      transmission: 0.78,
+      ior: 1.5,
+      thickness: 0.02,
+      transparent: true,
+      opacity: 0.48,
+      envMapIntensity: 1.25,
+    })
+  }
+  if (type === "marble") {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      map: maps.map,
+      roughness: 0.2,
+      metalness: 0.02,
+      clearcoat: 0.62,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 0.95,
+    })
+  }
+  return new THREE.MeshPhysicalMaterial({
+    color,
+    roughness: 0.4,
+    metalness: 0.02,
+    envMapIntensity: 0.65,
+  })
+}
+
+function makeMaterialFor(type: Vision3dPart["material"], hex: string, fabricBump: THREE.CanvasTexture): THREE.MeshStandardMaterial {
+  const color = new THREE.Color(hex || "#8c857b")
+  if (type === "fabric") return new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0.02, bumpMap: fabricBump, bumpScale: 0.006 })
+  if (type === "leather") return new THREE.MeshStandardMaterial({ color, roughness: 0.44, metalness: 0.04 })
+  if (type === "wood") return new THREE.MeshStandardMaterial({ color, roughness: 0.54, metalness: 0.04 })
+  if (type === "metal") return new THREE.MeshStandardMaterial({ color, roughness: 0.24, metalness: 0.86 })
+  if (type === "glass") return new THREE.MeshStandardMaterial({ color, roughness: 0.08, metalness: 0.05, transparent: true, opacity: 0.36 })
+  if (type === "marble") return new THREE.MeshStandardMaterial({ color, roughness: 0.18, metalness: 0.05 })
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.38, metalness: 0.02 })
+}
+
+function makeArcGeometry(w: number, h: number, d: number, thickness?: number, bevelRadius?: number): THREE.BufferGeometry {
+  const R = Math.max(0.08, (w + d) / 2)
+  const T = Math.max(0.03, Math.min(R * 0.85, thickness || Math.min(R * 0.35, 0.2)))
+  const rInner = Math.max(0.01, R - T)
+  const bevel = Math.min(bevelRadius || 0.014, T * 0.22, h * 0.18)
+  const cx = R / 2
+  const cz = R / 2
+  const segs = 32
+
+  // Kurangi radius 2D sebesar bevel agar setelah ExtrudeGeometry menambahkan bevelSize,
+  // ukuran luar & ketebalan ujung tetap 100% R dan T (menyambung rata tanpa tonjolan!).
+  const rOutEff = Math.max(0.03, R - bevel)
+  const rInEff = Math.min(rOutEff - 0.01, rInner + bevel)
+
+  const shape2d = new THREE.Shape()
+  for (let i = 0; i <= segs; i++) {
+    const a = Math.PI + (i / segs) * (Math.PI / 2)
+    const px = cx + rOutEff * Math.cos(a)
+    const pz = cz + rOutEff * Math.sin(a)
+    if (i === 0) shape2d.moveTo(px, -pz)
+    else shape2d.lineTo(px, -pz)
+  }
+  for (let i = segs; i >= 0; i--) {
+    const a = Math.PI + (i / segs) * (Math.PI / 2)
+    const px = cx + rInEff * Math.cos(a)
+    const pz = cz + rInEff * Math.sin(a)
+    shape2d.lineTo(px, -pz)
+  }
+  shape2d.closePath()
+
+  const extrudeDepth = Math.max(0.008, h - bevel * 2)
+  const geo = new THREE.ExtrudeGeometry(shape2d, {
+    depth: extrudeDepth,
+    bevelEnabled: bevel > 0.002,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 4,
+    curveSegments: segs,
+  })
+  geo.rotateX(-Math.PI / 2)
+  // Pusatkan & paskan tepat ke kotak [w, h, d] agar menempel presisi milimeter dengan panel lurus
+  geo.computeBoundingBox()
+  const bb = geo.boundingBox!
+  const bc = new THREE.Vector3()
+  const bs = new THREE.Vector3()
+  bb.getCenter(bc)
+  bb.getSize(bs)
+  geo.translate(-bc.x, -bc.y, -bc.z)
+  if (bs.x > 0.001 && bs.y > 0.001 && bs.z > 0.001) {
+    geo.scale(w / bs.x, h / bs.y, d / bs.z)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** Bantal dudukan / sandaran sofa yang empuk menggembung halus di tengah (crowned upholstery, bukan balok kaku) */
+function makePlushCushionGeometry(w: number, h: number, d: number, radius?: number): THREE.BufferGeometry {
+  const r = Math.min(radius || Math.min(w, h, d) * 0.28, w / 2.15, h / 2.15, d / 2.15)
+  const geo = new RoundedBoxGeometry(w, h, d, 8, Math.max(0.012, r))
+  const pos = geo.attributes.position
+  const hw = Math.max(0.001, w / 2)
+  const hh = Math.max(0.001, h / 2)
+  const hd = Math.max(0.001, d / 2)
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i)
+    const nx = Math.min(1, Math.abs(x) / hw)
+    const ny = Math.min(1, Math.abs(y) / hh)
+    const nz = Math.min(1, Math.abs(z) / hd)
+    // Menggembung lembut di bagian tengah permukaan atas/depan seperti busa jok asli
+    const crownY = 1 + 0.08 * Math.cos(nx * Math.PI * 0.5) * Math.cos(nz * Math.PI * 0.5)
+    const crownXZ = 1 + 0.035 * Math.cos(ny * Math.PI * 0.5)
+    pos.setXYZ(i, x * crownXZ, y * crownY, z * crownXZ)
+  }
+  // Jaga total tinggi tetap sesuai ukuran h agar tumpukan tidak tembus
+  geo.computeBoundingBox()
+  const bs = new THREE.Vector3()
+  geo.boundingBox!.getSize(bs)
+  if (bs.x > 0 && bs.y > 0 && bs.z > 0) geo.scale(w / bs.x, h / bs.y, d / bs.z)
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** Bantal dekorasi sofa (throw pillow) empuk dengan sudut memipih alami */
+function makeThrowPillowGeometry(w: number, h: number, d: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.5, 28, 22)
+  const pos = geo.attributes.position
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) * 2 // -1..1
+    const y = pos.getY(i) * 2 // -1..1
+    const z = pos.getZ(i) * 2 // -1..1
+    // Superellipsoid lembut (kotak bantal gembung dengan tepi jahitan memipih)
+    const sx = Math.sign(x) * Math.pow(Math.abs(x), 0.72) * 0.5
+    const sy = Math.sign(y) * Math.pow(Math.abs(y), 0.72) * 0.5
+    const pinch = Math.max(0.35, 1 - 0.32 * (x * x + y * y) * 0.5)
+    const sz = z * 0.5 * pinch
+    pos.setXYZ(i, sx * w, sy * h, sz * d)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** Kotak / bantal dengan radius sudut horizontal besar di bidang X-Z (mis. ujung chaise curve, meja kapsul, alas sofa lengkung) */
+function makePlanRoundedGeometry(w: number, h: number, d: number, cornerR: number, edgeBevel: number, isCushion: boolean): THREE.BufferGeometry {
+  const bevel = Math.min(edgeBevel, h * 0.28, w * 0.15, d * 0.15)
+  const ew = Math.max(0.02, w - bevel * 2)
+  const ed = Math.max(0.02, d - bevel * 2)
+  const r = Math.max(0.005, Math.min(cornerR - bevel, ew / 2 - 0.002, ed / 2 - 0.002))
+  const hw = ew / 2, hd = ed / 2
+
+  const s = new THREE.Shape()
+  s.moveTo(-hw + r, -hd)
+  s.lineTo(hw - r, -hd)
+  s.absarc(hw - r, -hd + r, r, -Math.PI / 2, 0, false)
+  s.lineTo(hw, hd - r)
+  s.absarc(hw - r, hd - r, r, 0, Math.PI / 2, false)
+  s.lineTo(-hw + r, hd)
+  s.absarc(-hw + r, hd - r, r, Math.PI / 2, Math.PI, false)
+  s.lineTo(-hw, -hd + r)
+  s.absarc(-hw + r, -hd + r, r, Math.PI, Math.PI * 1.5, false)
+  s.closePath()
+
+  const depth = Math.max(0.008, h - bevel * 2)
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: bevel > 0.002,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: isCushion ? 5 : 3,
+    curveSegments: 24,
+  })
+  geo.rotateX(-Math.PI / 2)
+  geo.computeBoundingBox()
+  const bc = new THREE.Vector3(), bs = new THREE.Vector3()
+  geo.boundingBox!.getCenter(bc)
+  geo.boundingBox!.getSize(bs)
+  geo.translate(-bc.x, -bc.y, -bc.z)
+
+  if (isCushion) {
+    const pos = geo.attributes.position
+    const rx = Math.max(0.001, bs.x / 2), rz = Math.max(0.001, bs.z / 2)
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i)
+      const nx = Math.min(1, Math.abs(x) / rx)
+      const nz = Math.min(1, Math.abs(z) / rz)
+      const crownY = 1 + 0.07 * Math.cos(nx * Math.PI * 0.5) * Math.cos(nz * Math.PI * 0.5)
+      pos.setY(i, y * crownY)
+    }
+    geo.computeBoundingBox()
+    geo.boundingBox!.getSize(bs)
+  }
+  if (bs.x > 0.001 && bs.y > 0.001 && bs.z > 0.001) {
+    geo.scale(w / bs.x, h / bs.y, d / bs.z)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** Dinding / sandaran / rangka jalur kontinyu (U-shape, L-shape, S-curve) dengan fillet lengkung otomatis & ujung membulat */
+function makePathWallGeometry(
+  rawPts: [number, number][],
+  targetW: number,
+  h: number,
+  targetD: number,
+  thickness = 0.2,
+  cornerRadius = 0.4,
+  roundCaps = true,
+  bevelRadius = 0.02
+): THREE.BufferGeometry {
+  // Bersihkan titik duplikat berdekatan
+  const pts: [number, number][] = []
+  for (const p of rawPts) {
+    if (!pts.length || Math.hypot(p[0] - pts[pts.length - 1][0], p[1] - pts[pts.length - 1][1]) > 0.02) {
+      pts.push([p[0], p[1]])
+    }
+  }
+  if (pts.length < 2) return makePlushCushionGeometry(targetW, h, targetD, bevelRadius)
+
+  const bevel = Math.min(bevelRadius || 0.016, thickness * 0.22, h * 0.2)
+  const halfT = Math.max(0.015, thickness / 2 - bevel)
+  const reqR = Math.max(halfT + 0.015, cornerRadius || halfT + 0.02)
+
+  // 1) Fillet setiap sudut belokan menjadi busur lingkaran halus (selalu cembung ke arah belokan yang benar!)
+  const centerPts: [number, number][] = [pts[0]]
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1], curr = pts[i], next = pts[i + 1]
+    const ux = prev[0] - curr[0], uz = prev[1] - curr[1]
+    const vx = next[0] - curr[0], vz = next[1] - curr[1]
+    const L1 = Math.hypot(ux, uz), L2 = Math.hypot(vx, vz)
+    if (L1 < 0.02 || L2 < 0.02) { centerPts.push(curr); continue }
+    const u0 = ux / L1, u1 = uz / L1
+    const v0 = vx / L2, v1 = vz / L2
+    const dot = Math.max(-1, Math.min(1, u0 * v0 + u1 * v1))
+    const theta = Math.acos(dot)
+    if (theta < 0.08 || Math.PI - theta < 0.08) { centerPts.push(curr); continue }
+
+    const half = theta / 2
+    const maxTDist = 0.47 * Math.min(L1, L2)
+    const tDist = Math.min(reqR / Math.tan(half), maxTDist)
+    const rEff = tDist * Math.tan(half)
+    const t1: [number, number] = [curr[0] + u0 * tDist, curr[1] + u1 * tDist]
+    const t2: [number, number] = [curr[0] + v0 * tDist, curr[1] + v1 * tDist]
+    const bx = u0 + v0, bz = u1 + v1
+    const bLen = Math.hypot(bx, bz)
+    if (bLen < 1e-4) { centerPts.push(curr); continue }
+    const cDist = rEff / Math.sin(half)
+    const cx = curr[0] + (bx / bLen) * cDist
+    const cz = curr[1] + (bz / bLen) * cDist
+
+    const a1 = Math.atan2(t1[1] - cz, t1[0] - cx)
+    const a2 = Math.atan2(t2[1] - cz, t2[0] - cx)
+    let da = a2 - a1
+    while (da > Math.PI) da -= Math.PI * 2
+    while (da < -Math.PI) da += Math.PI * 2
+
+    const arcSegs = 20
+    for (let s = 0; s <= arcSegs; s++) {
+      const a = a1 + (da * s) / arcSegs
+      centerPts.push([cx + rEff * Math.cos(a), cz + rEff * Math.sin(a)])
+    }
+  }
+  centerPts.push(pts[pts.length - 1])
+
+  // Saring titik terlalu rapat setelah fillet
+  const C: [number, number][] = []
+  for (const p of centerPts) {
+    if (!C.length || Math.hypot(p[0] - C[C.length - 1][0], p[1] - C[C.length - 1][1]) > 0.004) C.push(p)
+  }
+  if (C.length < 2) return makePlushCushionGeometry(targetW, h, targetD, bevelRadius)
+
+  // 2) Hitung tangen & normal halus di sepanjang kurva
+  const M = C.length - 1
+  const tans: [number, number][] = []
+  const norms: [number, number][] = []
+  for (let k = 0; k <= M; k++) {
+    let tx = 0, tz = 0
+    if (k === 0) { tx = C[1][0] - C[0][0]; tz = C[1][1] - C[0][1] }
+    else if (k === M) { tx = C[M][0] - C[M - 1][0]; tz = C[M][1] - C[M - 1][1] }
+    else {
+      const d1x = C[k][0] - C[k - 1][0], d1z = C[k][1] - C[k - 1][1]
+      const l1 = Math.hypot(d1x, d1z) || 1
+      const d2x = C[k + 1][0] - C[k][0], d2z = C[k + 1][1] - C[k][1]
+      const l2 = Math.hypot(d2x, d2z) || 1
+      tx = d1x / l1 + d2x / l2
+      tz = d1z / l1 + d2z / l2
+    }
+    const tl = Math.hypot(tx, tz) || 1
+    tx /= tl; tz /= tl
+    tans.push([tx, tz])
+    norms.push([-tz, tx])
+  }
+
+  // 3) Bangun kontur 2D di bidang (x, -z) untuk ExtrudeGeometry
+  const outline: [number, number][] = []
+  for (let k = 0; k <= M; k++) {
+    outline.push([C[k][0] + norms[k][0] * halfT, C[k][1] + norms[k][1] * halfT])
+  }
+  if (roundCaps) {
+    const capSegs = 14
+    for (let s = 1; s < capSegs; s++) {
+      const a = (Math.PI * s) / capSegs
+      const ca = Math.cos(a), sa = Math.sin(a)
+      outline.push([
+        C[M][0] + (norms[M][0] * ca + tans[M][0] * sa) * halfT,
+        C[M][1] + (norms[M][1] * ca + tans[M][1] * sa) * halfT,
+      ])
+    }
+  }
+  for (let k = M; k >= 0; k--) {
+    outline.push([C[k][0] - norms[k][0] * halfT, C[k][1] - norms[k][1] * halfT])
+  }
+  if (roundCaps) {
+    const capSegs = 14
+    for (let s = 1; s < capSegs; s++) {
+      const a = (Math.PI * s) / capSegs
+      const ca = Math.cos(a), sa = Math.sin(a)
+      outline.push([
+        C[0][0] + (-norms[0][0] * ca - tans[0][0] * sa) * halfT,
+        C[0][1] + (-norms[0][1] * ca - tans[0][1] * sa) * halfT,
+      ])
+    }
+  }
+
+  const shape2d = new THREE.Shape()
+  outline.forEach(([px, pz], idx) => {
+    if (idx === 0) shape2d.moveTo(px, -pz)
+    else shape2d.lineTo(px, -pz)
+  })
+  shape2d.closePath()
+
+  const extrudeDepth = Math.max(0.008, h - bevel * 2)
+  const geo = new THREE.ExtrudeGeometry(shape2d, {
+    depth: extrudeDepth,
+    bevelEnabled: bevel > 0.002,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 4,
+    curveSegments: 20,
+  })
+  geo.rotateX(-Math.PI / 2)
+  geo.computeBoundingBox()
+  const bc = new THREE.Vector3(), bs = new THREE.Vector3()
+  geo.boundingBox!.getCenter(bc)
+  geo.boundingBox!.getSize(bs)
+  geo.translate(-bc.x, -bc.y, -bc.z)
+  if (bs.x > 0.001 && bs.y > 0.001 && bs.z > 0.001) {
+    geo.scale(targetW / bs.x, h / bs.y, targetD / bs.z)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+function buildPartGeometry(part: Vision3dPart): THREE.BufferGeometry {
+  const [w, h, d] = part.size
+  if (part.shape === "path_wall" && Array.isArray(part.points) && part.points.length >= 2) {
+    return makePathWallGeometry(part.points, w, h, d, part.thickness, part.cornerRadius, part.roundCaps !== false, part.radius)
+  }
+  if (part.shape === "arc") return makeArcGeometry(w, h, d, part.thickness, part.radius)
+  if ((part.shape === "cushion" || part.shape === "rounded_box") && part.cornerRadius && part.cornerRadius > (part.radius || 0.03) * 1.3) {
+    return makePlanRoundedGeometry(w, h, d, part.cornerRadius, part.radius || (part.shape === "cushion" ? 0.045 : 0.015), part.shape === "cushion")
+  }
+  if (part.shape === "cushion") return makePlushCushionGeometry(w, h, d, part.radius)
+  if (part.shape === "pillow") return makeThrowPillowGeometry(w, h, d)
+  if (part.shape === "rounded_box") return new RoundedBoxGeometry(w, h, d, 5, Math.min(part.radius || 0.02, w / 2.2, h / 2.2, d / 2.2))
+  if (part.shape === "cylinder") return new THREE.CylinderGeometry(w / 2, d / 2, h, 32)
+  if (part.shape === "sphere") {
+    const g = new THREE.SphereGeometry(0.5, 28, 20)
+    g.scale(w, h, d)
+    return g
+  }
+  if (part.shape === "cone") return new THREE.ConeGeometry(Math.max(w, d) / 2, h, 32)
+  return new THREE.BoxGeometry(w, h, d)
+}
+
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
 export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
   const group = new THREE.Group()
   const matCache = new Map<string, THREE.MeshStandardMaterial>()
@@ -1026,9 +1818,9 @@ export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
 
   for (let idx = 0; idx < spec.parts.length; idx++) {
     const part = spec.parts[idx]
-    const [w, h, d] = part.size
     const [x, y, z] = part.pos
     const [rx, ry, rz] = part.rot
+<<<<<<< HEAD
     let geo: THREE.BufferGeometry
     if (isSoftShape(part.shape)) {
       const soft = makeSoftGeometry(part.shape, part.size, { radius: part.radius, outward: x < 0 ? -1 : 1, tufts: part.tufts })
@@ -1055,8 +1847,11 @@ export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
       const uvShape = part.shape === "sphere" ? "sphere" : part.shape === "cylinder" || part.shape === "cone" ? "cylinder" : "box"
       applySurfaceUv(geo, uvShape, part.size, part.material, idx)
     }
+=======
+    const geo = buildPartGeometry(part)
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
     const mesh = new THREE.Mesh(geo, getMat(part.material, part.color))
-    mesh.name = `part_${idx}__${part.label.replace(/[^a-zA-Z0-9_-]/g, "_")}`
+    mesh.name = `part_${idx}__${part.material}__${part.label.replace(/[^a-zA-Z0-9_-]/g, "_")}`
     mesh.position.set(x, y, z)
     mesh.rotation.set(rx, ry, rz)
     group.add(mesh)
@@ -1078,6 +1873,7 @@ export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
   return new Blob([arrayBuffer], { type: "model/gltf-binary" })
 }
 
+<<<<<<< HEAD
 /** Render GLB di luar layar dari sudut foto referensi, lalu kembalikan sebagai JPEG (data URL). */
 export async function renderGlbSnapshot(blob: Blob, camera: PhotoCamera, aspect = 1.5): Promise<string> {
   const el = document.createElement("div")
@@ -1095,3 +1891,230 @@ export async function renderGlbSnapshot(blob: Blob, camera: PhotoCamera, aspect 
     el.remove()
   }
 }
+=======
+/** Render thumbnail 3D studio offscreen langsung dari Vision3dSpec (untuk proyek lama yang belum punya snapshot) */
+export function renderSpecThumbnail(spec: Vision3dSpec, width = 512, height = 320): string | null {
+  if (!spec?.parts?.length || typeof document === "undefined") return null
+  try {
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+    renderer.setSize(width, height)
+    renderer.setPixelRatio(1)
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.08
+
+    const scene = new THREE.Scene()
+    scene.background = new THREE.Color("#f3f2ee")
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    scene.environment = envTex
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xe2dfd8, 0.55))
+    const key = new THREE.DirectionalLight(0xfffaf2, 1.35)
+    key.position.set(4.5, 7.5, 5.0)
+    key.castShadow = true
+    key.shadow.mapSize.set(1024, 1024)
+    scene.add(key)
+    const rim = new THREE.DirectionalLight(0xeef4ff, 0.45)
+    rim.position.set(-4, 3.5, -4)
+    scene.add(rim)
+
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.ShadowMaterial({ opacity: 0.16 }))
+    floor.rotation.x = -Math.PI / 2
+    floor.receiveShadow = true
+    scene.add(floor)
+
+    const group = new THREE.Group()
+    const bump = makeFabricBumpTexture()
+    const matCache = new Map<string, THREE.MeshPhysicalMaterial>()
+    const getMat = (type: Vision3dPart["material"], hex: string) => {
+      const k = `${type}:${hex.toLowerCase()}`
+      let m = matCache.get(k)
+      if (!m) { m = createStudioPhysicalMaterial(type, hex); matCache.set(k, m) }
+      return m
+    }
+
+    for (const part of spec.parts) {
+      const mesh = new THREE.Mesh(buildPartGeometry(part), getMat(part.material, part.color))
+      mesh.position.set(part.pos[0], part.pos[1], part.pos[2])
+      mesh.rotation.set(part.rot[0], part.rot[1], part.rot[2])
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      group.add(mesh)
+    }
+
+    const rawBox = new THREE.Box3().setFromObject(group)
+    const rawSize = new THREE.Vector3()
+    rawBox.getSize(rawSize)
+    const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001)
+    group.scale.multiplyScalar(2.4 / maxDim)
+
+    const normBox = new THREE.Box3().setFromObject(group)
+    const normCenter = new THREE.Vector3()
+    normBox.getCenter(normCenter)
+    group.position.set(-normCenter.x, -normBox.min.y, -normCenter.z)
+    scene.add(group)
+
+    const finalBox = new THREE.Box3().setFromObject(group)
+    const sphere = new THREE.Sphere()
+    finalBox.getBoundingSphere(sphere)
+    const dist = Math.max(sphere.radius, 0.6) * 2.35
+    const cam = new THREE.PerspectiveCamera(34, width / height, 0.05, 50)
+    cam.position.set(sphere.center.x + dist * 0.74, sphere.center.y + dist * 0.56, sphere.center.z + dist * 0.78)
+    cam.lookAt(sphere.center)
+
+    renderer.render(scene, cam)
+    const dataUrl = renderer.domElement.toDataURL("image/jpeg", 0.86)
+
+    bump.dispose()
+    for (const m of matCache.values()) m.dispose()
+    group.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose() })
+    floor.geometry.dispose()
+    ;(floor.material as THREE.Material).dispose()
+    envTex.dispose()
+    pmrem.dispose()
+    renderer.forceContextLoss()
+    renderer.dispose()
+    return dataUrl
+  } catch {
+    return null
+  }
+}
+
+/** Mini interactive 3D viewer untuk kartu thumbnail proyek (drag orbit, scroll zoom, auto-rotate saat hover) */
+export class MiniSpecViewer {
+  private el: HTMLElement
+  private scene: THREE.Scene
+  private camera: THREE.PerspectiveCamera
+  private renderer: THREE.WebGLRenderer
+  private controls: OrbitControls
+  private pmrem: THREE.PMREMGenerator
+  private envTex: THREE.Texture
+  private bump: THREE.CanvasTexture
+  private matCache = new Map<string, THREE.MeshStandardMaterial>()
+  private group = new THREE.Group()
+  private raf = 0
+  private ro: ResizeObserver
+
+  constructor(el: HTMLElement, spec: Vision3dSpec) {
+    this.el = el
+    const w = Math.max(1, el.clientWidth)
+    const h = Math.max(1, el.clientHeight)
+
+    this.scene = new THREE.Scene()
+    this.scene.background = new THREE.Color("#f3f2ee")
+
+    this.camera = new THREE.PerspectiveCamera(34, w / h, 0.05, 50)
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "low-power" })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setSize(w, h)
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.toneMappingExposure = 1.08
+    el.appendChild(this.renderer.domElement)
+
+    this.pmrem = new THREE.PMREMGenerator(this.renderer)
+    this.envTex = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    this.scene.environment = this.envTex
+
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe2dfd8, 0.55))
+    const key = new THREE.DirectionalLight(0xfffaf2, 1.35)
+    key.position.set(4.5, 7.5, 5.0)
+    key.castShadow = true
+    key.shadow.mapSize.set(512, 512)
+    this.scene.add(key)
+    const rim = new THREE.DirectionalLight(0xeef4ff, 0.45)
+    rim.position.set(-4, 3.5, -4)
+    this.scene.add(rim)
+
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.ShadowMaterial({ opacity: 0.15 }))
+    floor.rotation.x = -Math.PI / 2
+    floor.receiveShadow = true
+    this.scene.add(floor)
+
+    this.bump = makeFabricBumpTexture()
+    const getMat = (type: Vision3dPart["material"], hex: string) => {
+      const k = `${type}:${hex.toLowerCase()}`
+      let m = this.matCache.get(k)
+      if (!m) { m = makeMaterialFor(type, hex, this.bump); this.matCache.set(k, m) }
+      return m
+    }
+
+    for (const part of spec.parts) {
+      const mesh = new THREE.Mesh(buildPartGeometry(part), getMat(part.material, part.color))
+      mesh.position.set(part.pos[0], part.pos[1], part.pos[2])
+      mesh.rotation.set(part.rot[0], part.rot[1], part.rot[2])
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      this.group.add(mesh)
+    }
+
+    const rawBox = new THREE.Box3().setFromObject(this.group)
+    const rawSize = new THREE.Vector3()
+    rawBox.getSize(rawSize)
+    const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001)
+    this.group.scale.multiplyScalar(2.4 / maxDim)
+
+    const normBox = new THREE.Box3().setFromObject(this.group)
+    const normCenter = new THREE.Vector3()
+    normBox.getCenter(normCenter)
+    this.group.position.set(-normCenter.x, -normBox.min.y, -normCenter.z)
+    this.scene.add(this.group)
+
+    const finalBox = new THREE.Box3().setFromObject(this.group)
+    const sphere = new THREE.Sphere()
+    finalBox.getBoundingSphere(sphere)
+    const dist = Math.max(sphere.radius, 0.6) * 2.35
+    this.camera.position.set(sphere.center.x + dist * 0.74, sphere.center.y + dist * 0.56, sphere.center.z + dist * 0.78)
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.controls.enableDamping = true
+    this.controls.dampingFactor = 0.08
+    this.controls.enablePan = false
+    this.controls.maxPolarAngle = Math.PI / 2 - 0.02
+    this.controls.minDistance = 0.8
+    this.controls.maxDistance = 10
+    this.controls.autoRotate = false
+    this.controls.autoRotateSpeed = 2.0
+    this.controls.target.copy(sphere.center)
+    this.controls.update()
+
+    this.ro = new ResizeObserver(() => {
+      const nw = Math.max(1, this.el.clientWidth)
+      const nh = Math.max(1, this.el.clientHeight)
+      this.camera.aspect = nw / nh
+      this.camera.updateProjectionMatrix()
+      this.renderer.setSize(nw, nh)
+    })
+    this.ro.observe(el)
+
+    const tick = () => {
+      this.raf = requestAnimationFrame(tick)
+      this.controls.update()
+      this.renderer.render(this.scene, this.camera)
+    }
+    tick()
+  }
+
+  setAutoRotate(on: boolean) {
+    this.controls.autoRotate = on
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf)
+    this.ro.disconnect()
+    this.controls.dispose()
+    this.bump.dispose()
+    for (const m of this.matCache.values()) m.dispose()
+    this.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose() })
+    this.envTex.dispose()
+    this.pmrem.dispose()
+    this.renderer.forceContextLoss()
+    this.renderer.dispose()
+    this.renderer.domElement.remove()
+  }
+}
+
+>>>>>>> 05c143a (enhance 3D design, changing ui/ux)
