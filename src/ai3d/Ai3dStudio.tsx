@@ -17,7 +17,7 @@ import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { DEFAULT_EXPOSURE, GlbViewer, buildGlbFromSpec, generateDemoGlb, type CameraView, type ModelStats, type PartAction, type PartActionType, type Vision3dPart, type Vision3dSpec } from "./GlbViewer"
+import { GlbViewer, buildGlbFromSpec, generateDemoGlb, type CameraView, type ModelStats, type PartAction, type PartActionType, type Vision3dPart, type Vision3dSpec } from "./GlbViewer"
 import { matchToPhoto, waitForJob } from "./photoCheck"
 
 type ProviderId = "vision" | "demo" | "fal" | "meshy" | "tripo"
@@ -87,15 +87,11 @@ const MATERIAL_DENSITY: Record<Vision3dPart["material"], number> = {
 
 const SHAPE_LABEL: Record<Vision3dPart["shape"], string> = {
   rounded_box: "Kotak Halus",
-<<<<<<< HEAD
-  cushion: "Bantal Empuk",
+  cushion: "Bantal Dudukan/Sandaran",
+  pillow: "Bantal Dekorasi",
   curved_arm: "Lengan Melengkung",
   tufted_back: "Sandaran Berkancing",
   splayed_leg: "Kaki Miring",
-=======
-  cushion: "Bantal Dudukan/Sandaran",
-  pillow: "Bantal Dekorasi",
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   box: "Kotak Tegas",
   path_wall: "Dinding/Rangka Lengkung Utuh",
   arc: "Lengkungan Sudut (Curve)",
@@ -207,6 +203,7 @@ export default function Ai3dStudio({
 
   const [pid, setPid] = useState<string>(() => projectId || newId())
   const [name, setName] = useState<string>(() => projectName || (isNew ? "Desain AI 3D Baru" : "Proyek 3D"))
+  const [serverCfg, setServerCfg] = useState<ServerConfig | null>(null)
   const [provider, setProvider] = useState<ProviderId>("vision")
 
   const [refImage, setRefImage] = useState<string>("")
@@ -230,10 +227,6 @@ export default function Ai3dStudio({
   const [dimH, setDimH] = useState<number>(775)
   const [origDims, setOrigDims] = useState<{ w: number; d: number; h: number }>({ w: 3000, d: 1200, h: 775 })
   const [lockRatio, setLockRatio] = useState(false)
-<<<<<<< HEAD
-  const [exposure, setExposure] = useState<number>(DEFAULT_EXPOSURE)
-=======
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   const [wireframe, setWireframe] = useState(false)
   const [autoRotate, setAutoRotate] = useState(false)
   const [showGrid, setShowGrid] = useState(true)
@@ -275,6 +268,7 @@ export default function Ai3dStudio({
       .then((r) => (r.ok ? r.json() : null))
       .then((d: ServerConfig | null) => {
         if (!d) return
+        setServerCfg(d)
         if (d.defaultProvider && d.defaultProvider !== "demo") setProvider(d.defaultProvider)
       })
       .catch(() => { })
@@ -1465,16 +1459,12 @@ export default function Ai3dStudio({
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="rounded_box" className="text-xs">Kotak Halus</SelectItem>
-<<<<<<< HEAD
-                          <SelectItem value="cushion" className="text-xs">Bantal Empuk</SelectItem>
+                          <SelectItem value="cushion" className="text-xs">Bantal Dudukan/Sandaran</SelectItem>
+                          <SelectItem value="pillow" className="text-xs">Bantal Dekorasi</SelectItem>
                           <SelectItem value="curved_arm" className="text-xs">Lengan Melengkung</SelectItem>
                           <SelectItem value="tufted_back" className="text-xs">Sandaran Berkancing</SelectItem>
                           <SelectItem value="splayed_leg" className="text-xs">Kaki Miring</SelectItem>
-=======
-                          <SelectItem value="cushion" className="text-xs">Bantal Dudukan/Sandaran</SelectItem>
-                          <SelectItem value="pillow" className="text-xs">Bantal Dekorasi</SelectItem>
                           <SelectItem value="arc" className="text-xs">Lengkungan Sudut (Curve)</SelectItem>
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
                           <SelectItem value="box" className="text-xs">Kotak Tegas</SelectItem>
                           <SelectItem value="cylinder" className="text-xs">Silinder / Bulat</SelectItem>
                           <SelectItem value="sphere" className="text-xs">Bola / Oval</SelectItem>

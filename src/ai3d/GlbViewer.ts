@@ -113,29 +113,17 @@ export class GlbViewer {
     this.renderer.setSize(w, h)
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
-<<<<<<< HEAD
     // Menjaga warna bahan tetap dekat dengan hex di spec; ACES menggeser warna dan kontrasnya
     applyFurnitureToneMapping(this.renderer)
     this.renderer.toneMappingExposure = DEFAULT_EXPOSURE
-=======
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.04
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
     el.appendChild(this.renderer.domElement)
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer)
     this.envTex = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     this.metalEnvTex = createMetalEnvironment(this.pmrem)
     this.scene.environment = this.envTex
-<<<<<<< HEAD
     // RoomEnvironment sudah jadi cahaya ambient; intensitas penuh membuat warna bahan terlalu terang
     this.scene.environmentIntensity = 0.45
-=======
-
-    // Pencahayaan 3-titik fotografi studio (Key hangat, Fill sejuk, Rim belakang untuk kilau tepi kain)
-    const hemi = new THREE.HemisphereLight(0xfffdf8, 0xd8d3c8, 0.65)
-    this.scene.add(hemi)
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
 
     const key = new THREE.DirectionalLight(0xfff6e9, 1.55)
     key.position.set(4.2, 6.8, 4.8)
@@ -933,7 +921,6 @@ export class GlbViewer {
     return new Blob([buf], { type: "model/gltf-binary" })
   }
 
-<<<<<<< HEAD
   /** Potret model dari sudut kamera tertentu, memenuhi bingkai. Dipakai untuk dibandingkan dengan foto referensi. */
   snapshot({ yaw, pitch }: PhotoCamera): string {
     this.renderer.setPixelRatio(1) // cukup untuk AI; resolusi retina hanya memperbesar kiriman
@@ -958,7 +945,8 @@ export class GlbViewer {
     this.controls.update()
     this.renderer.render(this.scene, this.camera)
     return this.renderer.domElement.toDataURL("image/jpeg", 0.88)
-=======
+  }
+
   captureThumbnail(width = 512, height = 320): string | null {
     if (!this.modelGroup) return null
     const prevGrid = this.grid.visible
@@ -1001,7 +989,6 @@ export class GlbViewer {
     }
     this.renderer.render(this.scene, this.camera)
     return dataUrl
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
   }
 
   setExposure(val: number) {
@@ -1188,11 +1175,7 @@ export async function generateDemoGlb(opts: { prompt?: string; imageDataUrl?: st
 
 export type Vision3dPart = {
   label: string
-<<<<<<< HEAD
-  shape: SoftShape | "splayed_leg" | "rounded_box" | "box" | "cylinder" | "sphere" | "cone"
-=======
-  shape: "cushion" | "pillow" | "rounded_box" | "box" | "cylinder" | "sphere" | "cone" | "arc" | "path_wall"
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
+  shape: SoftShape | "splayed_leg" | "pillow" | "rounded_box" | "box" | "cylinder" | "sphere" | "cone" | "arc" | "path_wall"
   size: [number, number, number]
   pos: [number, number, number]
   rot: [number, number, number]
@@ -1219,8 +1202,6 @@ export type Vision3dSpec = {
   parts: Vision3dPart[]
 }
 
-<<<<<<< HEAD
-=======
 // ---------- Generator Tekstur PBR Prosedural Studio (512×512) ----------
 
 type PbrMapSet = { map?: THREE.CanvasTexture; bumpMap?: THREE.CanvasTexture; roughnessMap?: THREE.CanvasTexture }
@@ -1458,17 +1439,6 @@ function createStudioPhysicalMaterial(type: Vision3dPart["material"], hex: strin
     metalness: 0.02,
     envMapIntensity: 0.65,
   })
-}
-
-function makeMaterialFor(type: Vision3dPart["material"], hex: string, fabricBump: THREE.CanvasTexture): THREE.MeshStandardMaterial {
-  const color = new THREE.Color(hex || "#8c857b")
-  if (type === "fabric") return new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0.02, bumpMap: fabricBump, bumpScale: 0.006 })
-  if (type === "leather") return new THREE.MeshStandardMaterial({ color, roughness: 0.44, metalness: 0.04 })
-  if (type === "wood") return new THREE.MeshStandardMaterial({ color, roughness: 0.54, metalness: 0.04 })
-  if (type === "metal") return new THREE.MeshStandardMaterial({ color, roughness: 0.24, metalness: 0.86 })
-  if (type === "glass") return new THREE.MeshStandardMaterial({ color, roughness: 0.08, metalness: 0.05, transparent: true, opacity: 0.36 })
-  if (type === "marble") return new THREE.MeshStandardMaterial({ color, roughness: 0.18, metalness: 0.05 })
-  return new THREE.MeshStandardMaterial({ color, roughness: 0.38, metalness: 0.02 })
 }
 
 function makeArcGeometry(w: number, h: number, d: number, thickness?: number, bevelRadius?: number): THREE.BufferGeometry {
@@ -1782,29 +1752,57 @@ function makePathWallGeometry(
   return geo
 }
 
-function buildPartGeometry(part: Vision3dPart): THREE.BufferGeometry {
+function buildPartGeometry(part: Vision3dPart, idx = 0): THREE.BufferGeometry {
   const [w, h, d] = part.size
+  const [x, , z] = part.pos
   if (part.shape === "path_wall" && Array.isArray(part.points) && part.points.length >= 2) {
-    return makePathWallGeometry(part.points, w, h, d, part.thickness, part.cornerRadius, part.roundCaps !== false, part.radius)
+    const geo = makePathWallGeometry(part.points, w, h, d, part.thickness, part.cornerRadius, part.roundCaps !== false, part.radius)
+    applySurfaceUv(geo, "box", part.size, part.material, idx)
+    return geo
   }
-  if (part.shape === "arc") return makeArcGeometry(w, h, d, part.thickness, part.radius)
+  if (part.shape === "arc") {
+    const geo = makeArcGeometry(w, h, d, part.thickness, part.radius)
+    applySurfaceUv(geo, "box", part.size, part.material, idx)
+    return geo
+  }
   if ((part.shape === "cushion" || part.shape === "rounded_box") && part.cornerRadius && part.cornerRadius > (part.radius || 0.03) * 1.3) {
-    return makePlanRoundedGeometry(w, h, d, part.cornerRadius, part.radius || (part.shape === "cushion" ? 0.045 : 0.015), part.shape === "cushion")
+    const geo = makePlanRoundedGeometry(w, h, d, part.cornerRadius, part.radius || (part.shape === "cushion" ? 0.045 : 0.015), part.shape === "cushion")
+    applySurfaceUv(geo, "box", part.size, part.material, idx)
+    return geo
   }
-  if (part.shape === "cushion") return makePlushCushionGeometry(w, h, d, part.radius)
-  if (part.shape === "pillow") return makeThrowPillowGeometry(w, h, d)
-  if (part.shape === "rounded_box") return new RoundedBoxGeometry(w, h, d, 5, Math.min(part.radius || 0.02, w / 2.2, h / 2.2, d / 2.2))
-  if (part.shape === "cylinder") return new THREE.CylinderGeometry(w / 2, d / 2, h, 32)
-  if (part.shape === "sphere") {
-    const g = new THREE.SphereGeometry(0.5, 28, 20)
-    g.scale(w, h, d)
-    return g
+  if (isSoftShape(part.shape)) {
+    const soft = makeSoftGeometry(part.shape, part.size, { radius: part.radius, outward: x < 0 ? -1 : 1, tufts: part.tufts })
+    applySurfaceUv(soft.geo, "box", part.size, part.material, idx, soft.rest)
+    return soft.geo
   }
-  if (part.shape === "cone") return new THREE.ConeGeometry(Math.max(w, d) / 2, h, 32)
-  return new THREE.BoxGeometry(w, h, d)
+  if (part.shape === "splayed_leg") {
+    const leg = makeSplayedLeg(part.size, part.radius, [legOutward(x), legOutward(z)])
+    applySurfaceUv(leg.geo, "cylinder", [leg.girth, h, leg.girth], part.material, idx)
+    return leg.geo
+  }
+  if (part.shape === "pillow") {
+    const geo = makeThrowPillowGeometry(w, h, d)
+    applySurfaceUv(geo, "box", part.size, part.material, idx)
+    return geo
+  }
+  let geo: THREE.BufferGeometry
+  if (part.shape === "rounded_box") {
+    geo = new RoundedBoxGeometry(w, h, d, 5, Math.min(part.radius || 0.02, w / 2.2, h / 2.2, d / 2.2))
+  } else if (part.shape === "cylinder") {
+    geo = new THREE.CylinderGeometry(w / 2, d / 2, h, 32)
+  } else if (part.shape === "sphere") {
+    geo = new THREE.SphereGeometry(0.5, 28, 20)
+    geo.scale(w, h, d)
+  } else if (part.shape === "cone") {
+    geo = new THREE.ConeGeometry(Math.max(w, d) / 2, h, 32)
+  } else {
+    geo = new THREE.BoxGeometry(w, h, d)
+  }
+  const uvShape = part.shape === "sphere" ? "sphere" : part.shape === "cylinder" || part.shape === "cone" ? "cylinder" : "box"
+  applySurfaceUv(geo, uvShape, part.size, part.material, idx)
+  return geo
 }
 
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
 export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
   const group = new THREE.Group()
   const matCache = new Map<string, THREE.MeshStandardMaterial>()
@@ -1820,36 +1818,7 @@ export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
     const part = spec.parts[idx]
     const [x, y, z] = part.pos
     const [rx, ry, rz] = part.rot
-<<<<<<< HEAD
-    let geo: THREE.BufferGeometry
-    if (isSoftShape(part.shape)) {
-      const soft = makeSoftGeometry(part.shape, part.size, { radius: part.radius, outward: x < 0 ? -1 : 1, tufts: part.tufts })
-      geo = soft.geo
-      applySurfaceUv(geo, "box", part.size, part.material, idx, soft.rest)
-    } else if (part.shape === "splayed_leg") {
-      const leg = makeSplayedLeg(part.size, part.radius, [legOutward(x), legOutward(z)])
-      geo = leg.geo
-      applySurfaceUv(geo, "cylinder", [leg.girth, h, leg.girth], part.material, idx)
-    } else {
-      if (part.shape === "rounded_box") {
-        const r = Math.min(part.radius || 0.02, w / 2.2, h / 2.2, d / 2.2)
-        geo = new RoundedBoxGeometry(w, h, d, 4, r)
-      } else if (part.shape === "cylinder") {
-        geo = new THREE.CylinderGeometry(w / 2, d / 2, h, 32)
-      } else if (part.shape === "sphere") {
-        geo = new THREE.SphereGeometry(0.5, 28, 20)
-        geo.scale(w, h, d)
-      } else if (part.shape === "cone") {
-        geo = new THREE.ConeGeometry(Math.max(w, d) / 2, h, 32)
-      } else {
-        geo = new THREE.BoxGeometry(w, h, d)
-      }
-      const uvShape = part.shape === "sphere" ? "sphere" : part.shape === "cylinder" || part.shape === "cone" ? "cylinder" : "box"
-      applySurfaceUv(geo, uvShape, part.size, part.material, idx)
-    }
-=======
-    const geo = buildPartGeometry(part)
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
+    const geo = buildPartGeometry(part, idx)
     const mesh = new THREE.Mesh(geo, getMat(part.material, part.color))
     mesh.name = `part_${idx}__${part.material}__${part.label.replace(/[^a-zA-Z0-9_-]/g, "_")}`
     mesh.position.set(x, y, z)
@@ -1873,7 +1842,6 @@ export async function buildGlbFromSpec(spec: Vision3dSpec): Promise<Blob> {
   return new Blob([arrayBuffer], { type: "model/gltf-binary" })
 }
 
-<<<<<<< HEAD
 /** Render GLB di luar layar dari sudut foto referensi, lalu kembalikan sebagai JPEG (data URL). */
 export async function renderGlbSnapshot(blob: Blob, camera: PhotoCamera, aspect = 1.5): Promise<string> {
   const el = document.createElement("div")
@@ -1891,7 +1859,7 @@ export async function renderGlbSnapshot(blob: Blob, camera: PhotoCamera, aspect 
     el.remove()
   }
 }
-=======
+
 /** Render thumbnail 3D studio offscreen langsung dari Vision3dSpec (untuk proyek lama yang belum punya snapshot) */
 export function renderSpecThumbnail(spec: Vision3dSpec, width = 512, height = 320): string | null {
   if (!spec?.parts?.length || typeof document === "undefined") return null
@@ -1926,7 +1894,6 @@ export function renderSpecThumbnail(spec: Vision3dSpec, width = 512, height = 32
     scene.add(floor)
 
     const group = new THREE.Group()
-    const bump = makeFabricBumpTexture()
     const matCache = new Map<string, THREE.MeshPhysicalMaterial>()
     const getMat = (type: Vision3dPart["material"], hex: string) => {
       const k = `${type}:${hex.toLowerCase()}`
@@ -1935,8 +1902,9 @@ export function renderSpecThumbnail(spec: Vision3dSpec, width = 512, height = 32
       return m
     }
 
-    for (const part of spec.parts) {
-      const mesh = new THREE.Mesh(buildPartGeometry(part), getMat(part.material, part.color))
+    for (let idx = 0; idx < spec.parts.length; idx++) {
+      const part = spec.parts[idx]
+      const mesh = new THREE.Mesh(buildPartGeometry(part, idx), getMat(part.material, part.color))
       mesh.position.set(part.pos[0], part.pos[1], part.pos[2])
       mesh.rotation.set(part.rot[0], part.rot[1], part.rot[2])
       mesh.castShadow = true
@@ -1967,7 +1935,6 @@ export function renderSpecThumbnail(spec: Vision3dSpec, width = 512, height = 32
     renderer.render(scene, cam)
     const dataUrl = renderer.domElement.toDataURL("image/jpeg", 0.86)
 
-    bump.dispose()
     for (const m of matCache.values()) m.dispose()
     group.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose() })
     floor.geometry.dispose()
@@ -1991,8 +1958,7 @@ export class MiniSpecViewer {
   private controls: OrbitControls
   private pmrem: THREE.PMREMGenerator
   private envTex: THREE.Texture
-  private bump: THREE.CanvasTexture
-  private matCache = new Map<string, THREE.MeshStandardMaterial>()
+  private matCache = new Map<string, THREE.MeshPhysicalMaterial>()
   private group = new THREE.Group()
   private raf = 0
   private ro: ResizeObserver
@@ -2034,16 +2000,16 @@ export class MiniSpecViewer {
     floor.receiveShadow = true
     this.scene.add(floor)
 
-    this.bump = makeFabricBumpTexture()
     const getMat = (type: Vision3dPart["material"], hex: string) => {
       const k = `${type}:${hex.toLowerCase()}`
       let m = this.matCache.get(k)
-      if (!m) { m = makeMaterialFor(type, hex, this.bump); this.matCache.set(k, m) }
+      if (!m) { m = createStudioPhysicalMaterial(type, hex); this.matCache.set(k, m) }
       return m
     }
 
-    for (const part of spec.parts) {
-      const mesh = new THREE.Mesh(buildPartGeometry(part), getMat(part.material, part.color))
+    for (let idx = 0; idx < spec.parts.length; idx++) {
+      const part = spec.parts[idx]
+      const mesh = new THREE.Mesh(buildPartGeometry(part, idx), getMat(part.material, part.color))
       mesh.position.set(part.pos[0], part.pos[1], part.pos[2])
       mesh.rotation.set(part.rot[0], part.rot[1], part.rot[2])
       mesh.castShadow = true
@@ -2106,7 +2072,6 @@ export class MiniSpecViewer {
     cancelAnimationFrame(this.raf)
     this.ro.disconnect()
     this.controls.dispose()
-    this.bump.dispose()
     for (const m of this.matCache.values()) m.dispose()
     this.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose() })
     this.envTex.dispose()
@@ -2116,5 +2081,3 @@ export class MiniSpecViewer {
     this.renderer.domElement.remove()
   }
 }
-
->>>>>>> 05c143a (enhance 3D design, changing ui/ux)
